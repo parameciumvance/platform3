@@ -1,0 +1,17 @@
+title 移動中 FPGA 掉設定：I/O 子板收不到方波，自己關掉輸出
+wait state == DISABLED 2
+do enable
+wait state == IDLE 2
+do home
+wait state == READY 40
+do move 200 0 0
+wait q1 > 100 5
+inject fpga on=0
+wait state == BOOT 0.1
+expect fault == FPGA_LOST
+sleep 0.5
+expect outputs == 0
+expect brake1 == 1
+inject fpga on=1
+wait state == DISABLED 2
+expect homed == 0

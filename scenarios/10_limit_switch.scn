@@ -1,0 +1,15 @@
+title 碰到極限開關：在硬擋塊之前停下來
+inject home_shift axis=1 mm=20
+wait state == DISABLED 2
+do enable
+wait state == IDLE 2
+do home
+wait state == READY 40
+do move 285 0 0
+wait state == FAULT 10
+expect fault == LIMIT_SWITCH
+expect fault_axis == 1
+sleep 0.5
+expect peak_contact1 == 0        # 沒有撞到硬擋塊
+expect q1 > 290
+expect q1 < 300

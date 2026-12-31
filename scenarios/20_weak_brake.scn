@@ -1,0 +1,14 @@
+title 煞車磨損：關伺服後平台往下滑，要能發現
+wait state == DISABLED 2
+do enable
+wait state == IDLE 2
+do home
+wait state == READY 40
+do move 200 0 0
+wait state == MOVING 1
+wait state == READY 10
+inject brake axis=all ratio=0.3
+mark
+do disable
+wait warn_slip == 1 3
+wait drop1 > 20 3

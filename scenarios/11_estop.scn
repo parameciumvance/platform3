@@ -1,0 +1,35 @@
+title 移動中按急停：先減速、夾煞車，再斷扭矩；解除後不用重新歸零
+wait state == DISABLED 2
+do enable
+wait state == IDLE 2
+do home
+wait state == READY 40
+do move 150 0 0
+wait state == MOVING 1
+wait state == READY 10
+do wave roll 5 0.5 20
+sleep 3
+inject estop on=1
+wait state == FAULT 0.05
+expect fault == ESTOP
+sleep 0.2
+mark
+sleep 2
+expect brake1 == 1
+expect torque1 == 0
+expect moved1 < 0.05             # 斷扭矩後沒有往下掉
+expect moved2 < 0.05
+expect moved3 < 0.05
+do reset
+sleep 0.5
+expect state == FAULT            # 急停還壓著，不能復歸
+inject estop on=0
+sleep 0.2
+do reset
+wait state == DISABLED 2
+do enable
+wait state == READY 2
+do move 150 0 0
+wait state == MOVING 1
+wait state == READY 10
+expect err1 < 0.002

@@ -1,0 +1,19 @@
+title 脈波線受干擾：驅動器多數了脈波，靠編碼器比對抓出來
+wait state == DISABLED 2
+do enable
+wait state == IDLE 2
+do home
+wait state == READY 40
+do move 150 0 0
+wait state == MOVING 1
+wait state == READY 10
+mark
+inject emi axis=3 lines=pulse rate=100 width=50-300 dur=3
+wait warn_pulse == 1 5
+expect fault == NONE
+expect moved3 > 0.02             # 沒有下命令，缸卻真的動了
+expect err3 < 0.002              # 編碼器是對的
+inject emi axis=3 lines=pulse rate=2000 width=50-300 dur=5
+wait state == FAULT 5
+expect fault == PULSE_DRIFT
+expect fault_axis == 3

@@ -1,0 +1,25 @@
+title 歸零中途停止再重來；移動中途停止，姿態沿原路徑停住
+wait state == DISABLED 2
+do enable
+wait state == IDLE 2
+do home
+sleep 1
+do stop
+wait state == IDLE 0.5
+do home
+wait state == READY 40
+expect err1 < 0.002
+do move 250 4 0
+wait z > 120 5
+do stop
+wait state == READY 1
+expect z < 200
+expect fault == NONE
+do move 9999 0 0                 # 超出範圍，要被拒絕而不是硬走
+sleep 0.2
+expect state == READY
+do disable
+wait state == DISABLED 2
+mark
+sleep 1
+expect moved1 < 0.05

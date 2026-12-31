@@ -1,0 +1,17 @@
+title 控制程式當掉：FPGA 停住三軸，再關閉輸出讓煞車夾住
+wait state == DISABLED 2
+do enable
+wait state == IDLE 2
+do home
+wait state == READY 40
+do move 250 0 0
+wait q1 > 150 5
+inject arm_kill on=1
+sleep 0.5
+expect outputs == 0
+expect brake1 == 1
+expect brake2 == 1
+expect brake3 == 1
+mark
+sleep 2
+expect moved1 < 0.05

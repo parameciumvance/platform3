@@ -1,0 +1,17 @@
+title 移動中 24 V 斷電：煞車夾住，全部輸入讀成斷線
+wait state == DISABLED 2
+do enable
+wait state == IDLE 2
+do home
+wait state == READY 40
+do move 250 0 0
+wait q1 > 150 5
+mark
+inject power24 on=0
+wait state == FAULT 0.1
+sleep 0.5
+expect brake1 == 1
+expect moved1 < 20
+mark
+sleep 1
+expect moved1 < 0.05

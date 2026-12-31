@@ -1,0 +1,35 @@
+title 撞到伸出端硬擋塊：原點感測器被撞歪，極限開關又黏住
+# 感測器移了 20 mm，歸零後座標整個偏掉；軟體極限以為還有空間，其實已經到底
+inject home_shift axis=1 mm=20
+inject limit_stuck axis=1 side=p
+wait state == DISABLED 2
+do enable
+wait state == IDLE 2
+do home
+wait state == READY 40
+do move 285 0 0
+wait state == FAULT 10
+expect fault == STALL|FOLLOW_ERROR
+expect fault_axis == 1
+expect peak_contact1 > 500       # 真的撞上去了（N）
+expect q1 < 300.6                # 被擋塊擋住，沒有穿過去
+expect homed == 0                # 撞過之後座標不可信
+sleep 0.5
+expect brake1 == 1
+mark
+sleep 2
+expect moved1 < 0.05             # 停住，不再動
+expect moved2 < 0.05
+# 修好感測器後要能自己退出來
+inject clear
+do reset
+wait state == DISABLED 2
+do enable
+wait state == IDLE 2
+do home
+wait state == READY 60
+do move 150 0 0
+wait state == MOVING 1
+wait state == READY 10
+expect err1 < 0.002
+expect fault == NONE

@@ -1,0 +1,14 @@
+title 編碼器線有寬毛刺：濾波擋不掉，要在位置偏掉之前停機
+wait state == DISABLED 2
+do enable
+wait state == IDLE 2
+do home
+wait state == READY 40
+mark
+inject emi axis=1 lines=enc rate=20000 width=500-8000 dur=10
+do move 200 0 0
+wait state == FAULT 10
+expect fault == ENCODER_NOISE|ENCODER_DRIFT
+expect fault_axis == 1
+expect homed == 0
+expect peak_err1 < 0.2           # 停機時編碼器讀數最多偏了多少 mm

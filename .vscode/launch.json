@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "單步除錯目前開啟的情境",
+      "type": "cppdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/build/platform3_sim",
+      "args": ["run", "${file}"],
+      "cwd": "${workspaceFolder}",
+      "MIMode": "gdb",
+      "preLaunchTask": "build"
+    }
+  ]
+}

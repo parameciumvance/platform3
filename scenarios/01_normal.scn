@@ -1,0 +1,27 @@
+title 正常流程：激磁、歸零、移動、連續擺動
+wait state == DISABLED 2
+do enable
+wait state == IDLE 2
+do home
+wait state == READY 40
+mark
+do move 150 0 0
+wait state == MOVING 1
+wait state == READY 10
+do move 170 6 -5
+wait state == MOVING 1
+wait state == READY 10
+expect roll > 5.99
+expect pitch < -4.99
+do move 150 0 0
+wait state == MOVING 1
+wait state == READY 10
+do wave roll 4 0.5 6
+wait state == MOVING 1
+wait state == READY 20
+sleep 0.5
+expect fault == NONE
+expect peak_err1 < 0.002        # 編碼器和真實位置的最大差
+expect peak_err2 < 0.002
+expect peak_err3 < 0.002
+expect peak_contact1 == 0

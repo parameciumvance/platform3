@@ -1,0 +1,19 @@
+title 控制程式卡住 50 ms：FPGA 自己帶三軸減速停止
+wait state == DISABLED 2
+do enable
+wait state == IDLE 2
+do home
+wait state == READY 40
+do move 230 5 0
+wait q1 > 150 5
+mark
+inject arm_stall ms=50
+wait state == FAULT 1
+expect fault == UNDERRUN
+sleep 0.5
+expect moved1 < 15
+expect peak_contact1 == 0
+do reset
+wait state == DISABLED 2
+do enable
+wait state == READY 2

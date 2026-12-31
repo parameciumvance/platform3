@@ -1,0 +1,20 @@
+title 編碼器線有窄毛刺：FPGA 濾波全部擋掉，不影響計數
+wait state == DISABLED 2
+do enable
+wait state == IDLE 2
+do home
+wait state == READY 40
+mark
+inject emi axis=all lines=enc rate=5000 width=20-800 dur=10
+do move 200 4 0
+wait state == MOVING 1
+wait state == READY 10
+do move 100 0 -4
+wait state == MOVING 1
+wait state == READY 10
+expect fault == NONE
+expect enc_rej1 > 5000           # 確實有雜訊進來
+expect enc_err1 == 0
+expect peak_err1 < 0.002
+expect peak_err2 < 0.002
+expect peak_err3 < 0.002

@@ -1,0 +1,18 @@
+title 一軸驅動器跳機：另外兩軸跟著停，平台不能被扭歪
+wait state == DISABLED 2
+do enable
+wait state == IDLE 2
+do home
+wait state == READY 40
+do move 200 0 0
+wait q2 > 120 5
+mark
+inject alarm axis=2
+wait state == FAULT 0.1
+expect fault == DRIVE_ALARM
+expect fault_axis == 2
+sleep 1
+expect peak_tilt < 2
+expect brake2 == 1
+do reset
+wait state == DISABLED 2

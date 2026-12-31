@@ -1,0 +1,9 @@
+title 上電、FPGA 還沒載入：腳位飄高，但方波致能讓輸出維持關閉
+set sim.fpga_boot_ms 3000
+mark
+sleep 2.5
+expect state == BOOT
+expect outputs == 0
+expect brake1 == 1
+expect moved1 < 0.01
+wait state == DISABLED 2

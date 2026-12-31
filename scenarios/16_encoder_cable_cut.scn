@@ -1,0 +1,16 @@
+title 移動中編碼器線斷掉
+wait state == DISABLED 2
+do enable
+wait state == IDLE 2
+do home
+wait state == READY 40
+do move 200 0 0
+wait q1 > 100 5
+mark
+inject enc_cut axis=1
+wait state == FAULT 0.2
+expect fault == STALL|FOLLOW_ERROR
+expect fault_axis == 1
+sleep 0.5
+expect moved1 < 25
+expect brake1 == 1

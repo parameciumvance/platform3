@@ -1,0 +1,24 @@
+title 連續擺動一小時：ARM 與 FPGA 時脈差 100 ppm，加上會被濾掉的雜訊
+set sim.arm_ppm 100
+wait state == DISABLED 2
+do enable
+wait state == IDLE 2
+do home
+wait state == READY 40
+do move 150 0 0
+wait state == MOVING 1
+wait state == READY 10
+inject emi axis=all lines=enc,di rate=200 width=20-800 dur=4000
+mark
+do wave roll 4 0.5 1800
+wait state == MOVING 1
+wait state == READY 3700
+sleep 1
+expect fault == NONE
+expect peak_err1 < 0.002
+expect peak_err2 < 0.002
+expect peak_err3 < 0.002
+expect fe1 < 0.002
+expect fe1 > -0.002
+expect warn_pulse == 0
+expect warn_drift == 0

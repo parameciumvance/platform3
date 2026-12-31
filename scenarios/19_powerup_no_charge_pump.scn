@@ -1,0 +1,7 @@
+title 對照組：I/O 子板沒做方波致能，上電時伺服自己啟動、煞車打開
+set sim.fpga_boot_ms 3000
+set sim.charge_pump 0
+sleep 2.5
+expect state == BOOT
+expect outputs == 1
+expect brake1 == 0               # 沒有人下命令，煞車卻放開了

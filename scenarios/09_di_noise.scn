@@ -1,0 +1,15 @@
+title 24 V 輸入有雜訊和接點彈跳：去彈跳後不會誤停
+wait state == DISABLED 2
+do enable
+wait state == IDLE 2
+do home
+wait state == READY 40
+inject emi axis=all lines=di rate=300 width=10000-300000 dur=30
+do move 150 0 0
+wait state == MOVING 1
+wait state == READY 10
+do wave pitch 4 0.5 6
+wait state == MOVING 1
+wait state == READY 20
+expect fault == NONE
+expect di_rej > 500

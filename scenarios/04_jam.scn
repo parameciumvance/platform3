@@ -1,0 +1,14 @@
+title 移動中途機構卡死
+wait state == DISABLED 2
+do enable
+wait state == IDLE 2
+do home
+wait state == READY 40
+do move 200 0 0
+wait q3 > 100 5
+inject jam axis=3 n=20000
+wait state == FAULT 1
+expect fault == STALL|FOLLOW_ERROR
+expect fault_axis == 3
+sleep 0.5
+expect peak_tilt < 2             # 另外兩軸有跟著停，平台沒被扭歪

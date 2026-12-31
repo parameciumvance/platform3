@@ -1,0 +1,11 @@
+title 控制程式卡住 5 ms：FIFO 撐得過去
+wait state == DISABLED 2
+do enable
+wait state == IDLE 2
+do home
+wait state == READY 40
+do move 250 0 0
+wait q1 > 120 5
+inject arm_stall ms=5
+wait state == READY 10
+expect fault == NONE

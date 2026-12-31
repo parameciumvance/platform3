@@ -1,0 +1,14 @@
+title 編碼器線偶爾有寬毛刺：先警告，不停機
+wait state == DISABLED 2
+do enable
+wait state == IDLE 2
+do home
+wait state == READY 40
+do move 150 0 0
+wait state == MOVING 1
+wait state == READY 10
+inject emi axis=2 lines=enc rate=200 width=1000-4000 dur=20
+do wave z 40 0.5 8
+wait state == MOVING 1
+wait warn_noise == 1 20
+expect fault == NONE

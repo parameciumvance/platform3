@@ -1,0 +1,16 @@
+title 負載偏一邊：三軸出力不同，姿態仍然正確
+wait state == DISABLED 2
+do enable
+wait state == IDLE 2
+do home
+wait state == READY 40
+inject payload kg=60 x=300 y=0
+do move 180 5 5
+wait state == MOVING 1
+wait state == READY 10
+sleep 0.3
+expect fault == NONE
+expect roll > 4.99
+expect pitch > 4.99
+expect torque3 > 75              # 靠近負載的那支出力最大
+expect torque2 < 60

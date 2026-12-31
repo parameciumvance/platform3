@@ -1,0 +1,16 @@
+title 撞到縮回端硬擋塊：歸零時原點感測器和極限開關都沒反應
+inject home_dead axis=2
+inject limit_stuck axis=2 side=n
+wait state == DISABLED 2
+do enable
+wait state == IDLE 2
+do home
+wait state == FAULT 10
+expect fault == STALL
+expect fault_axis == 2
+expect peak_contact2 > 500
+expect q2 > -0.5
+sleep 0.5
+mark
+sleep 2
+expect moved2 < 0.05

@@ -1,0 +1,639 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>三軸平台模擬器</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: light dark;
+  --plane: #f1f2f3; --surface: #ffffff; --ink: #191919; --ink2: #5c6064; --line: #d5d8da; --soft: #e8eaec;
+  --a1: #257de0; --a2: #f47230; --a3: #00b894;
+  --good: #0aac23; --warn: #fbb315; --bad: #dc3c3d; --bad-wash: #fdeceb; --tube: #c3c8cc; --tube-edge: #8d9499; --plate: #f7f8f9;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --plane: #101010; --surface: #191919; --ink: #efefef; --ink2: #a3a3a3; --line: #383838; --soft: #2a2a2a;
+    --a1: #338ced; --a2: #e76624; --a3: #00a888;
+    --bad-wash: #3a1a1a; --tube: #4a4e52; --tube-edge: #777d82; --plate: #2c2f31;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--plane); color: var(--ink); font: 14px/1.5 "Noto Sans TC", "PingFang TC", "Microsoft JhengHei UI", "Microsoft JhengHei", system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+button, input, select { font: inherit; color: inherit; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 348px; min-height: 100vh; }
+.work { padding: 16px 20px 24px; min-width: 0; }
+.panel { background: var(--surface); border-left: 1px solid var(--line); padding: 16px 18px 28px; }
+h2 { font-size: 14px; font-weight: 600; margin: 0 0 8px; }
+h3 { font-size: 13px; font-weight: 500; color: var(--ink2); margin: 14px 0 6px; }
+section + section { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); }
+
+/* 狀態列 */
+.status { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 20px; margin: -16px -20px 0; padding: 12px 20px 10px; }
+.state { font-size: 22px; font-weight: 600; line-height: 1.3; }
+.state small { font-size: 13px; font-weight: 400; color: var(--ink2); margin-left: 8px; }
+.hint { color: var(--ink2); min-height: 21px; grid-column: 1 / -1; }
+.status.fault { background: var(--bad-wash); }
+.status.fault .state::before { content: "!"; display: inline-block; width: 24px; height: 24px; line-height: 24px; text-align: center; background: var(--bad); color: #fff; font-size: 16px; margin-right: 10px; vertical-align: 2px; }
+.status.fault .hint { color: var(--ink); }
+.clock { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 8px; }
+.clock output { min-width: 78px; text-align: right; font-size: 16px; }
+
+/* 按鈕 */
+button { border: 1px solid var(--line); background: var(--surface); padding: 6px 12px; cursor: pointer; border-radius: 3px; }
+button:hover:not(:disabled) { border-color: var(--ink2); }
+button:disabled { opacity: .4; cursor: default; }
+button:focus-visible, input:focus-visible, select:focus-visible, canvas:focus-visible { outline: 2px solid var(--a1); outline-offset: 1px; }
+button.next { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+button[aria-pressed=true] { background: var(--soft); border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+.seg { display: inline-flex; }
+.seg button { border-radius: 0; margin-left: -1px; }
+.seg button:first-child { border-radius: 3px 0 0 3px; margin-left: 0; }
+.seg button:last-child { border-radius: 0 3px 3px 0; }
+.seg button[aria-pressed=true] { background: var(--ink); color: var(--surface); position: relative; box-shadow: none; }
+
+/* 場景 */
+.stage { display: grid; grid-template-columns: minmax(0, 1fr) 272px; gap: 0; background: var(--surface); border: 1px solid var(--line); margin-top: 6px; }
+.stage > div { position: relative; min-width: 0; }
+.stage > div + div { border-left: 1px solid var(--line); }
+canvas { display: block; width: 100%; }
+#scene { height: 372px; cursor: grab; touch-action: none; }
+#scene:active { cursor: grabbing; }
+#gauges { height: 400px; }
+.key { display: flex; flex-wrap: wrap; gap: 0 22px; padding: 7px 14px 0; font-size: 13px; min-height: 28px; }
+.key .line::before { content: ""; display: inline-block; width: 26px; margin-right: 8px; vertical-align: 4px; border-top: 2px solid var(--ink); }
+.key .believed::before { border-top: 2px dashed var(--bad); }
+.key .gap { color: var(--ink2); margin-left: auto; }
+.key .gap.off { color: var(--ink); font-weight: 600; }
+
+/* 各軸數值與事件 */
+.mid > * { min-width: 0; }
+.mid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 14px; margin-top: 14px; }
+.values { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--line); }
+.values th, .values td { padding: 5px 10px; text-align: right; font-weight: 400; border-top: 1px solid var(--line); white-space: nowrap; }
+.values thead th { border-top: 0; font-weight: 600; }
+.values th:first-child { text-align: left; color: var(--ink2); }
+.values td.hot { font-weight: 600; background: var(--bad-wash); }
+.dot { display: inline-block; width: 14px; height: 3px; margin-right: 7px; vertical-align: 4px; }
+
+/* 圖表 */
+.charts { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
+.chart { background: var(--surface); border: 1px solid var(--line); padding: 10px 12px 6px; position: relative; min-width: 0; }
+.chart p { margin: 0 0 4px; font-weight: 600; font-size: 13px; }
+.chart p span { font-weight: 400; color: var(--ink2); }
+.chart canvas { height: 128px; }
+.tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--ink2); padding: 6px 9px; font-size: 12px; line-height: 1.55; display: none; white-space: nowrap; z-index: 2; }
+.tip b { font-weight: 600; display: inline-block; min-width: 52px; text-align: right; margin-right: 6px; }
+.tip i { display: inline-block; width: 12px; height: 2px; vertical-align: 4px; margin-right: 6px; }
+
+/* 事件 */
+.events { position: relative; min-height: 200px; background: var(--surface); border: 1px solid var(--line); }
+.log { list-style: none; margin: 0; padding: 0; position: absolute; inset: 0; overflow: auto; }
+.log li { display: grid; grid-template-columns: 58px 1fr; gap: 10px; padding: 3px 10px; font-size: 13px; }
+.log li + li { border-top: 1px solid var(--soft); }
+.log time { color: var(--ink2); text-align: right; }
+.log .f { background: var(--bad-wash); font-weight: 600; }
+.log .w span::before { content: "▲ "; color: var(--warn); -webkit-text-stroke: .5px var(--ink2); }
+.log .u { color: var(--ink2); }
+
+/* 控制與故障 */
+.row { display: flex; flex-wrap: wrap; gap: 6px; }
+.fields { display: grid; grid-template-columns: 76px 1fr 64px; gap: 6px 10px; align-items: center; margin-bottom: 8px; }
+.fields input[type=range] { width: 100%; accent-color: var(--ink); margin: 0; }
+.fields output { text-align: right; }
+.wave { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-bottom: 8px; }
+.wave label { display: grid; gap: 2px; font-size: 12px; color: var(--ink2); }
+input[type=number], select { width: 100%; padding: 5px 6px; border: 1px solid var(--line); background: var(--surface); border-radius: 3px; color: var(--ink); font-size: 14px; }
+.estop { width: 100%; padding: 12px; font-weight: 600; background: var(--bad); color: #fff; border-color: var(--bad); margin-bottom: 10px; }
+.estop[aria-pressed=true] { background: var(--surface); color: var(--ink); border-color: var(--bad); box-shadow: inset 0 0 0 2px var(--bad); }
+.faults { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.faults button { text-align: left; padding: 6px 9px; line-height: 1.35; font-size: 13px; }
+.faults small { display: block; color: var(--ink2); font-size: 12px; }
+.verdict { margin: 8px 0 0; }
+.verdict.passed::before { content: "✓ "; color: var(--good); font-weight: 700; }
+.verdict.failed::before { content: "✕ "; color: var(--bad); font-weight: 700; }
+#toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--ink); color: var(--surface); padding: 9px 16px; display: none; max-width: 90vw; z-index: 5; }
+@media (max-width: 1080px) {
+  main { grid-template-columns: 1fr; }
+  .panel { border-left: 0; border-top: 1px solid var(--line); }
+}
+@media (max-width: 760px) {
+  .stage, .charts, .mid { grid-template-columns: 1fr; }
+  .events { height: 220px; }
+  .stage > div + div { border-left: 0; border-top: 1px solid var(--line); }
+  #scene { height: 320px; }
+  .values th, .values td { padding: 5px 6px; white-space: normal; font-size: 13px; }
+  .values th:first-child { width: 31%; }
+  .key .gap { margin-left: 0; }
+  .status { grid-template-columns: 1fr; }
+  .clock { grid-column: 1; grid-row: auto; flex-wrap: wrap; margin-top: 6px; }
+}
+</style>
+</head>
+<body>
+<main>
+  <div class="work">
+    <div class="status" id="status" role="status">
+      <div class="state"><span id="stateText">連線中</span><small id="stateCode"></small></div>
+      <div class="hint" id="hint"></div>
+      <div class="clock">
+        <output id="time">0.000 s</output>
+        <div class="seg" id="speeds" role="group" aria-label="模擬速度">
+          <button data-v="0.05">0.05×</button><button data-v="0.2">0.2×</button><button data-v="1">1×</button><button data-v="3">3×</button>
+        </div>
+        <button id="pause">暫停</button>
+        <button id="restart">重新開始</button>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div>
+        <div class="key"><span class="line">真實位置</span><span class="line believed">控制程式以為的位置</span><span class="gap" id="gap"></span></div>
+        <canvas id="scene" aria-label="平台立體圖，拖曳可以轉動視角"></canvas>
+      </div>
+      <div><canvas id="gauges" aria-label="三支缸在行程中的位置、極限開關與硬擋塊"></canvas></div>
+    </div>
+
+    <div class="mid">
+    <table class="values" aria-label="各軸目前數值">
+      <thead><tr><th></th><th><i class="dot" style="background:var(--a1)"></i>第 1 軸</th><th><i class="dot" style="background:var(--a2)"></i>第 2 軸</th><th><i class="dot" style="background:var(--a3)"></i>第 3 軸</th></tr></thead>
+      <tbody id="values"></tbody>
+    </table>
+    <div class="events"><ol class="log" id="log" aria-label="事件記錄，最新的在最上面" tabindex="0"></ol></div>
+    </div>
+
+    <div class="charts" id="charts"></div>
+  </div>
+
+  <aside class="panel">
+    <section>
+      <h2>控制命令</h2>
+      <button class="estop" id="estop" aria-pressed="false">按下急停</button>
+      <div class="row" id="verbs">
+        <button data-do="enable">激磁</button><button data-do="home">歸零</button><button data-do="stop">停止</button><button data-do="disable">關伺服</button><button data-do="reset">復歸</button>
+      </div>
+      <h3>移動到</h3>
+      <div class="fields">
+        <label for="mz">高度</label><input type="range" id="mz" min="15" max="285" step="1" value="150"><output id="mzv"></output>
+        <label for="mr">側傾 roll</label><input type="range" id="mr" min="-10" max="10" step="0.5" value="0"><output id="mrv"></output>
+        <label for="mp">俯仰 pitch</label><input type="range" id="mp" min="-10" max="10" step="0.5" value="0"><output id="mpv"></output>
+      </div>
+      <button id="move">移動</button>
+      <h3>連續擺動</h3>
+      <div class="wave">
+        <label>方向<select id="wd"><option value="z">高度</option><option value="roll" selected>側傾</option><option value="pitch">俯仰</option></select></label>
+        <label>振幅<input type="number" id="wa" value="4" step="0.5" min="0"></label>
+        <label>Hz<input type="number" id="wf" value="0.5" step="0.1" min="0.1"></label>
+        <label>週期數<input type="number" id="wn" value="20" step="1" min="2"></label>
+      </div>
+      <button id="wave">擺動</button>
+    </section>
+
+    <section>
+      <h2>注入故障</h2>
+      <div class="seg" id="axisSel" role="group" aria-label="故障作用在哪一軸">
+        <button data-a="1" aria-pressed="true">第 1 軸</button><button data-a="2">第 2 軸</button><button data-a="3">第 3 軸</button><button data-a="all">全部</button>
+      </div>
+      <div id="faults"></div>
+      <button id="clear" style="margin-top:12px">解除所有故障</button>
+    </section>
+
+    <section>
+      <h2>執行情境</h2>
+      <select id="scenario" aria-label="情境"></select>
+      <button id="play" style="margin-top:8px">從頭執行這個情境</button>
+      <p class="verdict" id="verdict"></p>
+    </section>
+  </aside>
+</main>
+<div id="toast" role="alert"></div>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const AX = [0, 1, 2];
+let geo = null, S = null, run = 0, samples = [], axisSel = '1', C = {};
+
+function readColors() {
+  const s = getComputedStyle(document.documentElement);
+  for (const n of ['plane', 'surface', 'ink', 'ink2', 'line', 'soft', 'a1', 'a2', 'a3', 'bad', 'warn', 'tube', 'tube-edge', 'plate']) C[n] = s.getPropertyValue('--' + n).trim();
+  C.ax = [C.a1, C.a2, C.a3];
+  C.font = getComputedStyle(document.body).fontFamily;
+}
+readColors();
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { readColors(); draw(); });
+
+// ---------------------------------------------------------------- 命令
+let toastTimer;
+function toast(msg) {
+  $('toast').textContent = msg;
+  $('toast').style.display = 'block';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').style.display = 'none', 3500);
+}
+async function send(...lines) {
+  for (const l of lines) {
+    try {
+      const r = await fetch('/cmd', { method: 'POST', body: l });
+      if (!r.ok) toast(await r.text());
+    } catch { toast('送不出去，模擬器可能已經關掉'); }
+  }
+}
+document.querySelectorAll('[data-do]').forEach(b => b.onclick = () => send('do ' + b.dataset.do));
+$('estop').onclick = () => send('inject estop on=' + (S && S.inj.estop ? 0 : 1));
+$('pause').onclick = () => send(S && S.paused ? 'resume' : 'pause');
+$('restart').onclick = () => send('restart');
+$('clear').onclick = () => send('inject clear');
+$('play').onclick = () => send('play ' + $('scenario').value);
+$('speeds').onclick = e => e.target.dataset.v && send('speed ' + e.target.dataset.v);
+$('axisSel').onclick = e => { if (e.target.dataset.a) { axisSel = e.target.dataset.a; panel(); } };
+$('move').onclick = () => send(`do move ${$('mz').value} ${$('mr').value} ${$('mp').value}`);
+$('wave').onclick = () => send(`do wave ${$('wd').value} ${$('wa').value} ${$('wf').value} ${$('wn').value}`);
+for (const [id, unit] of [['mz', ' mm'], ['mr', '°'], ['mp', '°']]) {
+  const show = () => $(id + 'v').textContent = $(id).value + unit;
+  $(id).oninput = show; show();
+}
+
+// on：從目前狀態判斷是否作用中（有這個的是開關，沒有的是一次性）
+const FAULTS = [
+  ['訊號', [
+    { t: '編碼器窄毛刺', n: '3 秒，濾得掉', c: a => [`emi axis=${a} lines=enc rate=5000 width=20-800 dur=3`] },
+    { t: '編碼器寬毛刺', n: '3 秒，濾不掉', c: a => [`emi axis=${a} lines=enc rate=2000 width=1000-6000 dur=3`] },
+    { t: '脈波線毛刺', n: '3 秒，驅動器會多數', c: a => [`emi axis=${a} lines=pulse rate=300 width=50-300 dur=3`] },
+    { t: '24 V 輸入雜訊', n: '3 秒', c: a => [`emi axis=${a} lines=di rate=300 width=10000-300000 dur=3`] },
+    { t: '編碼器斷線', on: i => i.cut, c: (a, v) => [`enc_cut axis=${a} on=${v}`] },
+  ]],
+  ['機構', [
+    { t: '極限開關黏住', n: '不會再觸發', on: i => i.limit, c: (a, v) => [`limit_stuck axis=${a} side=p on=${v}`, `limit_stuck axis=${a} side=n on=${v}`] },
+    { t: '原點感測器歪掉', n: '偏 20 mm，歸零後才有影響', on: i => i.shift, c: (a, v) => [`home_shift axis=${a} mm=${v * 20}`] },
+    { t: '機構卡死', on: i => i.jam, c: (a, v) => [`jam axis=${a} n=${v * 20000}`] },
+    { t: '煞車只剩三成', n: '關伺服才看得出來', on: i => i.brake < 1, c: (a, v) => [`brake axis=${a} ratio=${v ? 0.3 : 1}`] },
+    { t: '偏心負載 60 kg', n: '放在 x = 300 mm', g: s => s.inj.payload > 0, c: (a, v) => [`payload kg=${v * 60} x=300 y=0`] },
+  ]],
+  ['電力與控制器', [
+    { t: '驅動器跳機', n: '過電流警報', c: a => [`alarm axis=${a}`] },
+    { t: '24 V 斷電', g: s => s.inj.power24, c: (a, v) => [`power24 on=${1 - v}`] },
+    { t: '控制程式卡 5 ms', n: 'FIFO 撐得過', c: () => ['arm_stall ms=5'] },
+    { t: '控制程式卡 50 ms', n: 'FIFO 會空', c: () => ['arm_stall ms=50'] },
+    { t: '控制程式當掉', g: s => s.inj.arm, c: (a, v) => [`arm_kill on=${v}`] },
+    { t: 'FPGA 掉設定', g: s => s.inj.fpga, c: (a, v) => [`fpga on=${1 - v}`] },
+  ]],
+];
+const toggles = [];
+for (const [title, items] of FAULTS) {
+  const h = document.createElement('h3'), box = document.createElement('div');
+  h.textContent = title; box.className = 'faults';
+  for (const f of items) {
+    const b = document.createElement('button');
+    b.append(f.t);
+    if (f.n) { const s = document.createElement('small'); s.textContent = f.n; b.append(s); }
+    const active = () => !S ? false : f.g ? !!f.g(S) : f.on ? picked().every(i => f.on(S.inj.ax[i])) : false;
+    b.onclick = () => send(...f.c(axisSel, active() ? 0 : 1).map(c => 'inject ' + c));
+    if (f.on || f.g) toggles.push([b, active]);
+    box.append(b);
+  }
+  $('faults').append(h, box);
+}
+const picked = () => axisSel === 'all' ? AX : [+axisSel - 1];
+
+// ---------------------------------------------------------------- 狀態文字
+const STATES = {
+  BOOT: ['等 FPGA 載入', ''],
+  DISABLED: ['伺服關閉', '煞車夾住中。按「激磁」開始', 'enable'],
+  ENABLING: ['激磁中', '等驅動器放開煞車'],
+  IDLE: ['已激磁', '還不知道自己在哪裡。按「歸零」找原點', 'home'],
+  HOMING: ['歸零中', '往下找感測器，再找 Z 相'],
+  READY: ['可以移動', '設定姿態後按「移動」'],
+  MOVING: ['移動中', ''],
+  STOPPING: ['停止中', '沿原本的路徑減速'],
+  DISABLING: ['關伺服中', '等煞車夾住'],
+  FAULT: ['故障', '', 'reset'],
+};
+const ALLOWED = { enable: ['DISABLED'], home: ['IDLE', 'READY'], stop: ['MOVING', 'HOMING'], disable: ['IDLE', 'READY'], reset: ['FAULT'] };
+
+function panel() {
+  if (!S) return;
+  const [text, hint, next] = STATES[S.state], bad = S.fault !== 'NONE';
+  $('status').classList.toggle('fault', bad);
+  $('stateText').textContent = text;
+  $('stateCode').textContent = bad ? S.fault : S.state;
+  $('hint').textContent = bad ? (S.faultAxis ? `第 ${S.faultAxis} 軸：` : '') + S.faultText + (S.state === 'FAULT' ? '。排除原因後按「復歸」' : '') : hint;
+  $('time').textContent = S.t.toFixed(3) + ' s';
+  $('pause').textContent = S.paused ? '繼續' : '暫停';
+  for (const b of $('speeds').children) b.setAttribute('aria-pressed', +b.dataset.v === S.speed);
+  for (const b of $('axisSel').children) b.setAttribute('aria-pressed', b.dataset.a === axisSel);
+  for (const b of $('verbs').children) {
+    b.disabled = !ALLOWED[b.dataset.do].includes(S.state);
+    b.classList.toggle('next', next === b.dataset.do && !(next === 'reset' && S.inj.estop));
+  }
+  $('move').disabled = $('wave').disabled = S.state !== 'READY';
+  $('move').classList.toggle('next', S.state === 'READY');
+  $('estop').setAttribute('aria-pressed', !!S.inj.estop);
+  $('estop').textContent = S.inj.estop ? '急停壓著，按這裡放開' : '按下急停';
+  for (const [b, active] of toggles) b.setAttribute('aria-pressed', active());
+  const v = $('verdict');
+  v.className = 'verdict ' + (S.play ? S.play.status : '');
+  v.textContent = !S.play ? '' : S.play.status === 'running' ? '執行中：' + S.play.title : S.play.status === 'passed' ? '通過：' + S.play.title : '失敗：' + S.play.why;
+
+  // 真實與認知的差距
+  const g = $('gap');
+  if (!known()) { g.textContent = '還沒歸零，控制程式不知道位置'; g.classList.remove('off'); }
+  else {
+    const d = AX.map(i => S.ax[i].q - S.ax[i].e), k = d.reduce((m, x, i) => Math.abs(x) > Math.abs(d[m]) ? i : m, 0);
+    const off = Math.abs(d[k]) > 0.01;
+    g.textContent = (off ? `第 ${k + 1} 軸差 ${fmt(d[k])} mm` : '兩者一致') + (S.homed ? '' : '，座標已失效，要重新歸零');
+    g.classList.toggle('off', off);
+  }
+}
+// 歸零過就有座標可以比；故障後座標失效，仍然留著看它當時以為在哪裡
+const known = () => !!S.known;
+const fmt = v => (v < 0 ? '−' : '') + (Math.abs(v) < 1 ? Math.abs(v).toFixed(3) : Math.abs(v).toFixed(2));
+
+const ROWS = [
+  ['真實位置 mm', a => a.q.toFixed(3)],
+  ['編碼器讀數 mm', a => a.e.toFixed(3), () => !known() && '未歸零'],
+  ['扭矩 %', a => a.tq.toFixed(0), null, a => Math.abs(a.tq) > 150],
+  ['擋塊反力 N', a => Math.abs(a.ct).toFixed(0), null, a => a.ct !== 0],
+  ['伺服與煞車', a => (a.on ? '激磁' : '斷扭矩') + '，' + (a.br ? '夾住' : '放開')],
+  ['驅動器警報', a => a.alm || '無', null, a => !!a.alm],
+  ['濾掉的毛刺', a => a.rej.toLocaleString()],
+  ['計數方向反轉', a => a.rev.toLocaleString()],
+];
+const cells = ROWS.map(([name]) => {
+  const tr = document.createElement('tr'), th = document.createElement('th');
+  th.textContent = name; tr.append(th);
+  const tds = AX.map(() => { const td = document.createElement('td'); tr.append(td); return td; });
+  $('values').append(tr);
+  return tds;
+});
+function table() {
+  ROWS.forEach(([, get, alt, hot], r) => AX.forEach(i => {
+    const td = cells[r][i], a = S.ax[i], other = alt && alt();
+    td.textContent = other || get(a);
+    td.classList.toggle('hot', !!(hot && hot(a)));
+  }));
+}
+
+// ---------------------------------------------------------------- 畫布工具
+function fit(cv) {
+  const r = cv.getBoundingClientRect(), d = devicePixelRatio || 1;
+  const w = Math.round(r.width * d), h = Math.round(r.height * d);
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  const g = cv.getContext('2d');
+  g.setTransform(d, 0, 0, d, 0, 0);
+  g.clearRect(0, 0, r.width, r.height);
+  return [g, r.width, r.height];
+}
+function label(g, text, x, y, o = {}) {
+  g.font = `${o.w || 400} ${o.s || 12}px ${C.font}`;
+  g.fillStyle = o.c || C.ink2;
+  g.textAlign = o.a || 'left';
+  g.textBaseline = o.b || 'middle';
+  g.fillText(text, x, y);
+}
+
+// ---------------------------------------------------------------- 立體圖
+let yaw = 2.86, elev = 0.34;
+{
+  const cv = $('scene');
+  let from = null;
+  cv.onpointerdown = e => { from = [e.clientX, e.clientY, yaw, elev]; cv.setPointerCapture(e.pointerId); };
+  cv.onpointermove = e => {
+    if (!from) return;
+    yaw = from[2] + (e.clientX - from[0]) * 0.008;
+    elev = Math.min(1.1, Math.max(0.08, from[3] + (e.clientY - from[1]) * 0.006));
+    draw();
+  };
+  cv.onpointerup = cv.onpointercancel = () => from = null;
+}
+const TUBE = 350, HEAD = 26;   // 缸管高度、桿頭到平台的距離 mm
+
+function scene() {
+  const [g, w, h] = fit($('scene'));
+  if (!geo || !S) return;
+  const reach = Math.max(...AX.map(i => Math.hypot(geo.x[i], geo.y[i])));
+  const top = TUBE + HEAD + geo.stroke;
+  const s = Math.min(w / (reach * 2.9), (h - 44) / (top * Math.cos(elev) + reach * 2.1 * Math.sin(elev)));
+  const cy = h - 26 - reach * 1.05 * Math.sin(elev) * s, cx = w / 2;
+  const cs = Math.cos(yaw), sn = Math.sin(yaw), ce = Math.cos(elev), se = Math.sin(elev);
+  const P = (x, y, z) => [cx + s * (x * cs - y * sn), cy - s * (z * ce + (x * sn + y * cs) * se)];
+  const depth = (x, y) => x * sn + y * cs;
+  const poly = pts => { g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(...p) : g.moveTo(...p)); g.closePath(); };
+  g.lineJoin = 'round';
+
+  // 底板
+  const k = 1.18, corner = AX.map(i => [geo.x[i] * k, geo.y[i] * k]);
+  poly(corner.map(c => P(c[0], c[1], 0)));
+  g.fillStyle = C.soft; g.fill();
+  g.strokeStyle = C.line; g.lineWidth = 1; g.stroke();
+
+  const ring = (x, y, z, r) => { const p = P(x, y, z); g.beginPath(); g.ellipse(p[0], p[1], r * s, r * s * se, 0, 0, 7); };
+  const barrel = (x, y, z0, z1, r, fill, edge) => {
+    const a = P(x, y, z0), b = P(x, y, z1);
+    g.beginPath();
+    g.moveTo(a[0] - r * s, a[1]);
+    g.ellipse(a[0], a[1], r * s, r * s * se, 0, Math.PI, 0, true);
+    g.lineTo(b[0] + r * s, b[1]);
+    g.ellipse(b[0], b[1], r * s, r * s * se, 0, 0, Math.PI, true);
+    g.closePath();
+    g.fillStyle = fill; g.fill();
+    g.strokeStyle = edge; g.lineWidth = 1; g.stroke();
+    ring(x, y, z1, r); g.fill(); g.stroke();
+  };
+
+  for (const i of [...AX].sort((a, b) => depth(geo.x[b], geo.y[b]) - depth(geo.x[a], geo.y[a]))) {
+    const x = geo.x[i], y = geo.y[i], a = S.ax[i];
+    barrel(x, y, 0, TUBE, 40, C.tube, C['tube-edge']);
+    barrel(x, y, TUBE - 34, TUBE - 14, 41, C.ax[i], C.ax[i]);      // 用軸色的束環辨識
+    barrel(x, y, TUBE, TUBE + HEAD + a.q, 17, C.surface, C['tube-edge']);
+    if (a.ct !== 0) {  // 撞到硬擋塊
+      const p = P(x, y, a.ct < 0 ? TUBE : 30);
+      ring(x, y, a.ct < 0 ? TUBE : 30, 62); g.strokeStyle = C.bad; g.lineWidth = 3; g.stroke();
+      const t = `撞到${a.ct < 0 ? '伸出' : '縮回'}端 ${(Math.abs(a.ct) / 1000).toFixed(1)} kN`, side = p[0] > w / 2 ? -1 : 1;
+      label(g, t, p[0] + side * 70 * s + side * 6, p[1], { c: C.bad, w: 600, s: 13, a: side > 0 ? 'left' : 'right' });
+    }
+    const n = P(x, y, 0);
+    label(g, String(i + 1), n[0], n[1] + 40 * s * se + 12, { a: 'center', c: C.ink, w: 600, s: 13 });
+  }
+
+  // 平台：真實（實心）與控制程式以為的（虛線）
+  const deg = Math.PI / 180;
+  const plate = pose => {
+    const pb = Math.cos(pose[2] * deg) * Math.sin(pose[1] * deg), pa = Math.sin(pose[2] * deg);
+    return corner.map(c => [c[0], c[1], TUBE + HEAD + pose[0] + c[1] * pb - c[0] * pa]);
+  };
+  const t = plate(S.pose), thick = 24;
+  for (let i = 0; i < 3; ++i) {  // 側面
+    const a = t[i], b = t[(i + 1) % 3];
+    poly([P(...a), P(...b), P(b[0], b[1], b[2] + thick), P(a[0], a[1], a[2] + thick)]);
+    g.fillStyle = C.tube; g.fill(); g.strokeStyle = C.ink; g.lineWidth = 1; g.stroke();
+  }
+  poly(t.map(v => P(v[0], v[1], v[2] + thick)));
+  g.fillStyle = C.plate; g.fill(); g.strokeStyle = C.ink; g.lineWidth = 2; g.stroke();
+  if (S.inj.payload > 0) {
+    const pb = Math.cos(S.pose[2] * deg) * Math.sin(S.pose[1] * deg), pa = Math.sin(S.pose[2] * deg);
+    const z = TUBE + HEAD + thick + S.pose[0] - 300 * pa;
+    barrel(300, 0, z, z + 90 + 0 * pb, 55, C.ink2, C.ink);
+  }
+  if (known()) {
+    poly(plate(S.belief).map(v => P(v[0], v[1], v[2] + thick)));
+    g.setLineDash([7, 5]); g.strokeStyle = C.bad; g.lineWidth = 2; g.stroke(); g.setLineDash([]);
+  }
+}
+
+// ---------------------------------------------------------------- 行程尺
+function gauges() {
+  const [g, w, h] = fit($('gauges'));
+  if (!geo || !S) return;
+  const y0 = h - 44, y1 = 40, Y = mm => y0 - (y0 - y1) * mm / geo.stroke;
+  const x0 = 84, step = (w - x0 - 14) / 3, bw = 26;
+  label(g, '行程 mm', 12, 16, { c: C.ink, w: 600, s: 13 });
+  for (const [mm, text] of [[geo.stroke, '硬擋塊'], [geo.limP, '極限開關'], [geo.limN, '極限開關'], [0, '硬擋塊']])
+    label(g, text, x0 - 16, Y(mm) + (mm === geo.stroke ? -5 : mm === 0 ? 5 : mm > 150 ? 6 : -4), { a: 'right' });
+  for (const mm of [100, 200]) label(g, mm, x0 - 16, Y(mm), { a: 'right' });
+  label(g, '原點感測器', x0 - 16, Y(S.ax[0].home) - 6 - Math.max(0, 12 - (Y(geo.limN) - Y(S.ax[0].home))), { a: 'right' });
+
+  for (const i of AX) {
+    const a = S.ax[i], x = x0 + step * i + (step - bw) / 2;
+    label(g, String(i + 1), x + bw / 2, 16, { a: 'center', c: C.ink, w: 600, s: 13 });
+    g.fillStyle = C.soft; g.fillRect(x, y1, bw, y0 - y1);
+    g.fillStyle = C.surface; g.fillRect(x + 1, Y(geo.softMax), bw - 2, Y(geo.softMin) - Y(geo.softMax));  // 軟體極限內
+    g.strokeStyle = C.line; g.lineWidth = 1; g.strokeRect(x + .5, y1 + .5, bw - 1, y0 - y1 - 1);
+    for (const [mm, dir, hit] of [[geo.stroke, -1, a.ct < 0], [0, 1, a.ct > 0]]) {
+      g.fillStyle = hit ? C.bad : C.ink2;
+      g.fillRect(x - 4, dir < 0 ? Y(mm) - 7 : Y(mm), bw + 8, 7);
+    }
+    const stuck = S.inj.ax[i].limit;
+    for (const [mm, on] of [[geo.limP, a.lp], [geo.limN, a.ln]]) {  // 極限開關：觸發時變實心
+      g.beginPath(); g.moveTo(x - 9, Y(mm) - 5); g.lineTo(x - 1, Y(mm)); g.lineTo(x - 9, Y(mm) + 5); g.closePath();
+      g.fillStyle = on ? C.bad : C.surface; g.strokeStyle = on ? C.bad : C.ink2; g.lineWidth = 1.2; g.fill(); g.stroke();
+      if (stuck) { g.beginPath(); g.moveTo(x - 12, Y(mm) - 6); g.lineTo(x, Y(mm) + 6); g.strokeStyle = C.bad; g.lineWidth = 2; g.stroke(); }
+    }
+    g.beginPath(); g.arc(x - 5, Y(a.home), 4, 0, 7); g.fillStyle = a.hm ? C.ink : C.surface; g.strokeStyle = C.ink2; g.lineWidth = 1.2; g.fill(); g.stroke();
+
+    const yt = Y(a.q);
+    g.fillStyle = C.ax[i]; g.globalAlpha = .18; g.fillRect(x + 1, yt, bw - 2, y0 - yt); g.globalAlpha = 1;
+    g.strokeStyle = C.ax[i]; g.lineWidth = 3; g.beginPath(); g.moveTo(x - 1, yt); g.lineTo(x + bw + 8, yt); g.stroke();
+    if (known()) {
+      const yb = Y(a.e);
+      g.setLineDash([4, 3]); g.strokeStyle = C.bad; g.lineWidth = 2; g.beginPath(); g.moveTo(x - 1, yb); g.lineTo(x + bw + 8, yb); g.stroke(); g.setLineDash([]);
+    }
+    label(g, a.q.toFixed(1), x + bw / 2, y0 + 20, { a: 'center', c: C.ink, w: 600, s: 13 });
+  }
+}
+
+// ---------------------------------------------------------------- 時間圖
+const CHARTS = [
+  { t: '真實位置', u: 'mm', at: 1, d: 1, range: () => [0, geo.stroke] },
+  { t: '扭矩', u: '% 額定', at: 10, d: 0, range: () => [-300, 300] },
+  { t: '真實位置 − 編碼器', u: 'mm，0 才正常', at: 4, d: 3, auto: .01 },
+  { t: '命令 − 編碼器', u: 'mm，跟隨誤差', at: 7, d: 3, auto: .5 },
+];
+let hoverX = null;
+for (const c of CHARTS) {
+  const box = document.createElement('div'), p = document.createElement('p'), u = document.createElement('span');
+  box.className = 'chart'; p.append(c.t + ' '); u.textContent = c.u; p.append(u);
+  c.cv = document.createElement('canvas'); c.tip = document.createElement('div'); c.tip.className = 'tip';
+  c.cv.setAttribute('aria-label', c.t + '的時間圖，目前數值見上方表格');
+  box.append(p, c.cv, c.tip); $('charts').append(box);
+  c.cv.onpointermove = e => { hoverX = [c, e.offsetX]; charts(); };
+  c.cv.onpointerleave = () => { hoverX = null; charts(); };
+}
+function nice(v) { const p = 10 ** Math.floor(Math.log10(v)); return [1, 2, 5, 10].map(m => m * p).find(m => m >= v * .999); }
+
+function charts() {
+  if (!samples.length || !geo) return;
+  const span = 10 * Math.min(1, S.speed), t1 = samples[samples.length - 1][0], t0 = t1 - span;
+  let first = samples.length - 1;
+  while (first > 0 && samples[first - 1][0] >= t0) --first;
+  const L = 46, R = 8;
+  for (const c of CHARTS) {
+    const [g, w, h] = fit(c.cv), y0 = h - 18, y1 = 6;
+    let lo, hi;
+    if (c.range) [lo, hi] = c.range();
+    else {
+      let m = c.auto;
+      for (let k = first; k < samples.length; ++k) for (const i of AX) m = Math.max(m, Math.abs(samples[k][c.at + i] || 0));
+      hi = nice(m); lo = -hi;
+    }
+    const X = t => L + (w - L - R) * (t - t0) / span, Y = v => y0 - (y0 - y1) * (v - lo) / (hi - lo);
+    g.lineWidth = 1; g.strokeStyle = C.line;
+    for (const v of [lo, (lo + hi) / 2, hi]) {
+      const y = Math.round(Y(v)) + .5;
+      g.beginPath(); g.moveTo(L, y); g.lineTo(w - R, y); g.stroke();
+      label(g, v === 0 ? '0' : (v < 0 ? '−' : '') + (Math.abs(v) >= 1 ? Math.abs(v) : +Math.abs(v).toPrecision(2)), L - 6, y, { a: 'right', s: 11 });
+    }
+    label(g, `${(-span).toFixed(span < 1 ? 1 : 0).replace('-', '−')} 秒`, L, h - 6, { s: 11 });
+    label(g, '現在', w - R, h - 6, { a: 'right', s: 11 });
+    g.save(); g.beginPath(); g.rect(L, 0, w - L - R, y0 + 2); g.clip();
+    g.lineWidth = 2; g.lineJoin = 'round'; g.lineCap = 'round';
+    for (const i of AX) {
+      g.strokeStyle = C.ax[i]; g.beginPath();
+      let pen = false;
+      for (let k = first; k < samples.length; ++k) {
+        const v = samples[k][c.at + i];
+        if (v === null) { pen = false; continue; }
+        pen ? g.lineTo(X(samples[k][0]), Y(v)) : g.moveTo(X(samples[k][0]), Y(v));
+        pen = true;
+      }
+      g.stroke();
+    }
+    g.restore();
+    // 游標
+    c.tip.style.display = 'none';
+    if (!hoverX || hoverX[1] < L || hoverX[1] > w - R) continue;
+    const t = t0 + span * (hoverX[1] - L) / (w - L - R);
+    let k = first;
+    while (k < samples.length - 1 && Math.abs(samples[k + 1][0] - t) <= Math.abs(samples[k][0] - t)) ++k;
+    const r = samples[k], x = Math.round(X(r[0])) + .5;
+    g.strokeStyle = C.ink2; g.lineWidth = 1; g.beginPath(); g.moveTo(x, y1); g.lineTo(x, y0); g.stroke();
+    if (hoverX[0] !== c) continue;
+    c.tip.replaceChildren(document.createTextNode(r[0].toFixed(3) + ' s'));
+    for (const i of AX) {
+      const row = document.createElement('div'), key = document.createElement('i'), b = document.createElement('b'), v = r[c.at + i];
+      key.style.background = C.ax[i]; b.textContent = v === null ? '—' : v.toFixed(c.d);
+      row.append(key, b, `第 ${i + 1} 軸`); c.tip.append(row);
+    }
+    c.tip.style.display = 'block';
+    c.tip.style.left = (x > w / 2 ? x - c.tip.offsetWidth : x + 26) + 'px';
+    c.tip.style.top = '34px';
+  }
+}
+
+// ---------------------------------------------------------------- 資料流
+function addLog(items) {
+  const ul = $('log');
+  for (const [t, text] of items) {
+    const li = document.createElement('li'), time = document.createElement('time'), s = document.createElement('span');
+    time.textContent = t.toFixed(3); s.textContent = text;
+    li.className = /^(故障|情境失敗)/.test(text) ? 'f' : /^警告/.test(text) ? 'w' : /^(命令：|注入|狀態|模擬|開始)/.test(text) ? 'u' : '';
+    li.append(time, s); ul.prepend(li);
+  }
+  while (ul.children.length > 300) ul.lastChild.remove();
+}
+function draw() { if (S) { panel(); table(); scene(); gauges(); charts(); } }
+let queued = false;
+function onFrame(e) {
+  const f = JSON.parse(e.data);
+  if (f.run !== run) { run = f.run; samples = []; $('log').replaceChildren(); }
+  S = f;
+  if (f.s.length) { samples.push(...f.s); if (samples.length > 3500) samples.splice(0, samples.length - 3500); }
+  if (f.log.length) addLog(f.log);
+  if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; draw(); }); }
+}
+(async () => {
+  const setup = await (await fetch('/setup')).json();
+  geo = setup.geo;
+  for (const [file, title] of setup.scenarios) {
+    const o = document.createElement('option');
+    o.value = file; o.textContent = title; $('scenario').append(o);
+  }
+  const es = new EventSource('/events');
+  es.onmessage = onFrame;
+  es.onerror = () => { $('stateText').textContent = '連線中斷'; $('stateCode').textContent = ''; $('hint').textContent = '模擬器關掉了，重新執行後會自動接上'; };
+  addEventListener('resize', draw);
+})();
+</script>
+</body>
+</html>
