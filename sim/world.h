@@ -48,6 +48,7 @@ class World {
     bool   estop = false, power24_off = false, arm_dead = false, fpga_off = false;
   };
   const Faults& faults() const { return f_; }
+  bool armRunning() const { return !f_.arm_dead && time() >= arm_stall_until_; }  // 沒有被注入成卡住或當掉
   bool emiActive(int axis) const;
 
  private:

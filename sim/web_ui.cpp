@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "scenario.h"
+#include "split_control.h"
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -58,10 +59,20 @@ std::string quote(const std::string& s) {
   return o + '"';
 }
 
-// 模擬在自己的執行緒上照真實時間推進；網路執行緒透過 mutex 讀狀態、下命令
+// 模擬在自己的執行緒上推進；網路執行緒透過 mutex 讀狀態、下命令
 class App {
  public:
-  App(const Config& cfg, std::string scenarios) : base_(cfg), dir_(std::move(scenarios)) { restart(nullptr); }
+  App(const Config& cfg, std::string scenarios, std::unique_ptr<RealtimeLink> rt)
+      : base_(cfg), dir_(std::move(scenarios)), rt_(std::move(rt)) { restart(nullptr); }
+
+  void start() {
+    if (rt_) {
+      std::thread([this] { realtimeLoop(); }).detach();
+      std::thread([this] { answerLoop(); }).detach();
+    } else {
+      std::thread([this] { loop(); }).detach();
+    }
+  }
 
   void loop() {
     auto last = Clock::now();
@@ -74,11 +85,45 @@ class App {
       std::lock_guard<std::mutex> lk(m_);
       if (paused_) { owed = 0; continue; }
       owed = std::min(owed + wall * speed_, 0.1);  // 電腦跟不上時就變慢，不補跑
-      for (; owed >= 1e-3; owed -= 1e-3) {
-        if (player_ && status_ == ScenarioPlayer::Running) status_ = player_->poll();
-        s_->stepMs();
-        if (s_->world.time() >= next_sample_) sample();
+      for (; owed >= 1e-3; owed -= 1e-3) step();
+    }
+  }
+
+  // 真實時間模式：每 1 ms 走一步。電腦忙不過來而晚了，就讓模擬變慢，不補跑；
+  // 補跑會在一瞬間吃掉好幾筆 FIFO，看起來像控制程式沒餵資料，其實不是它的錯
+  void realtimeLoop() {
+    if (!useRealtimePriority()) std::printf("沒有即時排程的權限，電腦忙的時候可能會誤報 UNDERRUN（加 sudo 就有）\n");
+    std::fflush(stdout);
+    auto next = Clock::now();
+    for (;;) {
+      next += std::chrono::milliseconds(1);
+      std::this_thread::sleep_until(next);
+      if (Clock::now() - next > std::chrono::milliseconds(2)) next = Clock::now();
+      std::lock_guard<std::mutex> lk(m_);
+      step();
+    }
+  }
+
+  // 真實時間模式：控制程式隨時會來讀寫暫存器，和上面的推進交錯進行
+  void answerLoop() {
+    useRealtimePriority();
+    for (;;) {
+      const bool asked = rt_->wait(50);
+      {
+        std::lock_guard<std::mutex> lk(m_);
+        if (asked && s_->world.armRunning()) {
+          const auto got = rt_->answer(s_->bus());
+          if (got == RealtimeLink::Got::TickDone) s_->tickDone();
+          if (got == RealtimeLink::Got::Connected) s_->controlRestarted();
+          continue;
+        }
+        rt_->checkPeer();
+        // 卡住的那個已經被關掉，注入的「當掉」就跟著結束，不然下一個控制程式永遠連不上
+        std::string err;
+        if (asked && !rt_->connected()) s_->world.inject("arm_kill on=0", err);
       }
+      // 注入了「控制程式卡住」：先不回答，它就會停在那次讀寫上
+      if (asked) std::this_thread::sleep_for(std::chrono::microseconds(200));
     }
   }
 
@@ -88,6 +133,7 @@ class App {
     const std::string verb = line.substr(0, sp), arg = sp == std::string::npos ? "" : line.substr(sp + 1);
     std::string err;
     if (verb == "do") {
+      if (!s_->ctl.connected()) return "控制程式沒有連線";
       s_->note("命令：" + arg);
       return s_->ctl.post(arg.c_str()) ? "" : "命令太長或佇列滿了";
     }
@@ -96,6 +142,7 @@ class App {
       s_->note("注入：" + arg);
       return "";
     }
+    if (rt_ && (verb == "speed" || verb == "pause" || verb == "play")) return "真實時間模式不能暫停、改速度或跑情境";
     if (verb == "speed") { speed_ = std::clamp(std::atof(arg.c_str()), 0.01, 10.0); return ""; }
     if (verb == "pause") { paused_ = true; return ""; }
     if (verb == "resume") { paused_ = false; return ""; }
@@ -133,8 +180,11 @@ class App {
     const Telemetry t = s_->ctl.telemetry();
     const World::Faults& f = w.faults();
     const Pose p = w.pose();
-    std::string o = format("{\"run\":%d,\"t\":%.3f,\"speed\":%g,\"paused\":%d,\"state\":\"%s\",\"fault\":\"%s\",", run_,
-                           w.time(), speed_, paused_, name(t.state), name(t.fault));
+    // 開關狀態直接看 FPGA：控制程式沒連線時，它那份是舊的。FPGA 沒載入時一律當作沒觸發
+    const uint32_t di = s_->bus().rd(regs::DI);
+    const bool di_ok = s_->world.fpga().configured();
+    std::string o = format("{\"run\":%d,\"t\":%.3f,\"realtime\":%d,\"link\":%d,\"speed\":%g,\"paused\":%d,\"state\":\"%s\",\"fault\":\"%s\",",
+                           run_, w.time(), rt_ != nullptr, s_->ctl.connected(), speed_, paused_, name(t.state), name(t.fault));
     o += "\"faultText\":" + quote(text(t.fault));
     o += format(",\"faultAxis\":%d,\"homed\":%d,\"known\":%d,\"pose\":[%.3f,%.4f,%.4f],\"belief\":[%.3f,%.4f,%.4f],", t.fault_axis + 1,
                 t.homed, s_->hasReference(), p.z, p.roll / kDeg, p.pitch / kDeg, t.pose.z, t.pose.roll / kDeg, t.pose.pitch / kDeg);
@@ -143,9 +193,9 @@ class App {
     for (int i = 0; i < 3; ++i) {
       o += format("%s{\"q\":%.4f,\"e\":%.4f,\"c\":%.4f,\"tq\":%.1f,\"ct\":%.0f,\"br\":%d,\"on\":%d,\"lp\":%d,\"ln\":%d,"
                   "\"hm\":%d,\"home\":%.1f,\"rej\":%u,\"rev\":%u,\"emi\":%d,\"alm\":", i ? "," : "",
-                  s_->trueAtTick(i), t.enc_mm[i], t.cmd_mm[i], w.torquePercent(i), w.contactN(i), w.brakeClosed(i),
-                  w.torqueOn(i), !(t.di & regs::di(i, regs::kDiLimPOk)), !(t.di & regs::di(i, regs::kDiLimNOk)),
-                  (t.di & regs::di(i, regs::kDiHome)) != 0, w.homeSensorMm(i), t.enc_rej[i], t.enc_rev[i], w.emiActive(i));
+                  s_->truePos(i), t.enc_mm[i], t.cmd_mm[i], w.torquePercent(i), w.contactN(i), w.brakeClosed(i),
+                  w.torqueOn(i), di_ok && !(di & regs::di(i, regs::kDiLimPOk)), di_ok && !(di & regs::di(i, regs::kDiLimNOk)),
+                  (di & regs::di(i, regs::kDiHome)) != 0, w.homeSensorMm(i), t.enc_rej[i], t.enc_rev[i], w.emiActive(i));
       o += (w.alarm(i) == DriveAlarm::None ? std::string("\"\"") : quote(::text(w.alarm(i)))) + "}";
     }
     o += format("],\"inj\":{\"estop\":%d,\"power24\":%d,\"arm\":%d,\"fpga\":%d,\"payload\":%g,\"ax\":[", f.estop,
@@ -185,6 +235,12 @@ class App {
  private:
   static constexpr size_t kKeep = 2000;
 
+  void step() {
+    if (player_ && status_ == ScenarioPlayer::Running) status_ = player_->poll();
+    s_->stepMs();
+    if (s_->world.time() >= next_sample_) sample();
+  }
+
   std::string restart(const Scenario* sc) {
     Config cfg = base_;
     std::string err;
@@ -193,7 +249,7 @@ class App {
         if (!cfg.set(k, v, err)) return err;
     if (err = checkParams(cfg.control); !err.empty()) return err;
     player_.reset();
-    s_ = std::make_unique<Session>(cfg);
+    s_ = std::make_unique<Session>(cfg, rt_.get());
     status_ = ScenarioPlayer::Running;
     if (sc) {
       player_ = std::make_unique<ScenarioPlayer>(*sc, *s_);
@@ -214,8 +270,8 @@ class App {
     const Telemetry t = s_->ctl.telemetry();
     const World& w = s_->world;
     std::string o = format("[%.3f", w.time());
-    for (int i = 0; i < 3; ++i) o += format(",%.3f", s_->trueAtTick(i));
-    for (int i = 0; i < 3; ++i) o += t.homed ? format(",%.4f", s_->trueAtTick(i) - t.enc_mm[i]) : std::string(",null");
+    for (int i = 0; i < 3; ++i) o += format(",%.3f", s_->truePos(i));
+    for (int i = 0; i < 3; ++i) o += t.homed ? format(",%.4f", s_->truePos(i) - t.enc_mm[i]) : std::string(",null");
     for (int i = 0; i < 3; ++i) o += format(",%.4f", t.cmd_mm[i] - t.enc_mm[i]);
     for (int i = 0; i < 3; ++i) o += format(",%.1f", w.torquePercent(i));
     o += "]";
@@ -228,6 +284,7 @@ class App {
   std::mutex m_;
   Config base_;
   std::string dir_, play_title_;
+  std::unique_ptr<RealtimeLink> rt_;  // 有值就是真實時間模式
   std::unique_ptr<Session> s_;
   std::unique_ptr<ScenarioPlayer> player_;
   ScenarioPlayer::Status status_ = ScenarioPlayer::Running;
@@ -311,7 +368,7 @@ void serve(Socket s, App& app, const std::string& page) {
 }
 }  // namespace
 
-int runWebUi(const Config& cfg, int port, const std::string& project_dir) {
+int runWebUi(const Config& cfg, int port, const std::string& project_dir, bool realtime) {
 #ifdef _WIN32
   WSADATA wsa;
   WSAStartup(MAKEWORD(2, 2), &wsa);
@@ -327,10 +384,14 @@ int runWebUi(const Config& cfg, int port, const std::string& project_dir) {
     std::fprintf(stderr, "連接埠 %d 打不開，可能已經被占用，試試 --port 8081\n", port);
     return 2;
   }
-  static App app(cfg, project_dir + "/scenarios");
-  std::thread([] { app.loop(); }).detach();
+  std::unique_ptr<RealtimeLink> rt;
+  std::string err;
+  if (realtime && !(rt = openRealtime(err))) { std::fprintf(stderr, "%s\n", err.c_str()); return 2; }
+  static App app(cfg, project_dir + "/scenarios", std::move(rt));
+  app.start();
   const std::string page = project_dir + "/sim/ui/index.html";
   std::printf("用瀏覽器開 http://127.0.0.1:%d ，按 Ctrl+C 結束\n", port);
+  if (realtime) std::printf("控制程式要另外啟動，例如在另一個終端機執行：\n  ./build/platform3_arm --sim config/platform.ini\n");
   std::fflush(stdout);
   for (;;) {
     const Socket s = ::accept(ls, nullptr, nullptr);

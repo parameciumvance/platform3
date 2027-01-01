@@ -2,6 +2,7 @@
 // 這裡只負責三件事：映射 FPGA 暫存器、準時呼叫 tick()、把鍵盤命令轉給控制程式。
 //
 //   sudo ./platform3_arm [platform.ini]
+//   ./platform3_arm --sim [platform.ini]    在 PC 上連到 platform3_sim serve，其他和板子上相同
 //
 // 需要 PREEMPT_RT 核心。建議開機參數加 isolcpus=1，把第二顆核心留給控制迴圈。
 #include <fcntl.h>
@@ -13,13 +14,14 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <string>
 
-#include "../control/controller.h"
+#include "../link/sim_link.h"
 
 namespace {
 
@@ -48,6 +50,7 @@ bool fpgaOperating() {
   return s == "operating";
 }
 
+SimLink* g_sim = nullptr;             // 加了 --sim 才有，板子上是 nullptr
 std::atomic<bool> g_quit{false};      // 要求即時執行緒結束
 volatile std::sig_atomic_t g_sigint = 0;
 
@@ -66,7 +69,9 @@ void* realtimeLoop(void* arg) {
     if (next.tv_nsec >= 1000000000) { next.tv_nsec -= 1000000000; ++next.tv_sec; }
     clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, nullptr);
     clock_gettime(CLOCK_MONOTONIC, &start);
+    if (g_sim) g_sim->beginTick(*ctl);
     ctl->tick();
+    if (g_sim) g_sim->endTick(*ctl);
     clock_gettime(CLOCK_MONOTONIC, &end);
 
     const long late = usBetween(next, start), run = usBetween(start, end);
@@ -78,8 +83,9 @@ void* realtimeLoop(void* arg) {
   return nullptr;
 }
 
-bool startRealtime(pthread_t& th, Controller& ctl) {
-  if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) return false;
+// 成功回傳 0，失敗回傳錯誤碼
+int startRealtime(pthread_t& th, Controller& ctl) {
+  if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) return errno;
   pthread_attr_t at;
   pthread_attr_init(&at);
   pthread_attr_setinheritsched(&at, PTHREAD_EXPLICIT_SCHED);
@@ -92,7 +98,9 @@ bool startRealtime(pthread_t& th, Controller& ctl) {
   CPU_ZERO(&cpu);
   CPU_SET(1, &cpu);
   pthread_attr_setaffinity_np(&at, sizeof cpu, &cpu);
-  return pthread_create(&th, &at, realtimeLoop, &ctl) == 0;
+  const int e = pthread_create(&th, &at, realtimeLoop, &ctl);
+  pthread_attr_destroy(&at);
+  return e;
 }
 
 void printStatus(const Controller& ctl) {
@@ -107,6 +115,8 @@ void printStatus(const Controller& ctl) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  const bool use_sim = argc > 1 && !std::strcmp(argv[1], "--sim");
+  if (use_sim) { --argc; ++argv; }
   ControlParams params;
   std::string err;
   const char* ini = argc > 1 ? argv[1] : "platform.ini";
@@ -114,12 +124,20 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "%s\n", err.c_str());
     return 2;
   }
-  if (!fpgaOperating()) {
-    std::fprintf(stderr, "FPGA 還沒載入（/sys/class/fpga_manager/fpga0/state 不是 operating）\n");
-    return 2;
+  MmapBus board;
+  static SimLink sim;
+  if (use_sim) {
+    if (!sim.open(kRealtimeMailbox, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 2; }
+    for (int i = 0; i < 100 && sim.rd(regs::ID) == 0; ++i) usleep(20000);  // 等模擬的 FPGA 載入
+    g_sim = &sim;
+  } else {
+    if (!fpgaOperating()) {
+      std::fprintf(stderr, "FPGA 還沒載入（/sys/class/fpga_manager/fpga0/state 不是 operating）。在 PC 上接模擬器要加 --sim\n");
+      return 2;
+    }
+    if (!board.open()) { std::perror("無法映射 FPGA 暫存器，要用 root 執行"); return 2; }
   }
-  MmapBus bus;
-  if (!bus.open()) { std::perror("無法映射 FPGA 暫存器，要用 root 執行"); return 2; }
+  FpgaBus& bus = use_sim ? static_cast<FpgaBus&>(sim) : board;
   if (bus.rd(regs::ID) != regs::kId || bus.rd(regs::VERSION) != regs::kVersion) {
     std::fprintf(stderr, "FPGA 的 ID 或版本和 common/fpga_regs.h 對不上\n");
     return 2;
@@ -127,17 +145,27 @@ int main(int argc, char** argv) {
 
   static Controller ctl(bus, params);
   pthread_t th;
-  if (!startRealtime(th, ctl)) { std::perror("無法建立即時執行緒"); return 2; }
+  int e = startRealtime(th, ctl);
+  if (e != 0 && use_sim) {
+    std::printf("沒有即時排程的權限，改用一般優先權，時間比較不準（加 sudo 就有）\n");
+    munlockall();  // 一般使用者能鎖住的記憶體很少，不放掉的話連執行緒的堆疊都配不出來
+    e = pthread_create(&th, nullptr, realtimeLoop, &ctl);
+  }
+  if (e != 0) { std::fprintf(stderr, "無法建立即時執行緒：%s\n", std::strerror(e)); return 2; }
   std::signal(SIGINT, [](int) { g_sigint = 1; });
+  std::setvbuf(stdin, nullptr, _IONBF, 0);  // 用 poll() 等輸入，所以不能有緩衝，不然一次貼上的後面幾行會卡在裡面
   std::printf("%s\nstatus 看目前狀態，quit 結束\n", Controller::help());
 
-  // 這條執行緒不是即時的：讀鍵盤、印事件
+  // 這條執行緒不是即時的：讀鍵盤、印事件。接模擬器時，命令和事件要經過 SimLink，畫面才看得到
+  auto post = [&](const char* s) { return use_sim ? sim.post(s) : ctl.post(s); };
+  auto next_event = [&](Event& ev) { return use_sim ? sim.poll(ev) : ctl.poll(ev); };
   bool leaving = false;
   char line[128];
   while (!g_quit) {
-    Event e;
+    Event ev;
     char buf[200];
-    while (ctl.poll(e)) { describe(e, buf, sizeof buf); std::printf("%9.3f  %s\n", e.tick * 1e-3, buf); }
+    while (next_event(ev)) { describe(ev, buf, sizeof buf); std::printf("%9.3f  %s\n", ev.tick * 1e-3, buf); }
+    if (use_sim && sim.gone()) { std::printf("模擬器結束了\n"); g_quit = true; }
     std::fflush(stdout);
 
     pollfd pf{STDIN_FILENO, POLLIN, 0};
@@ -147,15 +175,15 @@ int main(int argc, char** argv) {
         line[std::strcspn(line, "\r\n")] = '\0';
         if (!std::strcmp(line, "status")) printStatus(ctl);
         else if (!std::strcmp(line, "quit")) g_sigint = 1;
-        else if (*line && !ctl.post(line)) std::printf("命令太長或佇列滿了\n");
+        else if (*line && !post(line)) std::printf("命令太長或佇列滿了\n");
       }
     }
     // 結束前先停下來、關伺服。就算這裡沒做完，FPGA 的看門狗也會接手停機
     if (g_sigint) {
       leaving = true;
       const State s = ctl.telemetry().state;
-      if (s == State::Moving || s == State::Homing) ctl.post("stop");
-      else if (s == State::Ready || s == State::Idle) ctl.post("disable");
+      if (s == State::Moving || s == State::Homing) post("stop");
+      else if (s == State::Ready || s == State::Idle) post("disable");
       else if (s == State::Disabled || s == State::Fault || s == State::Boot) g_quit = true;
       usleep(300000);
     }

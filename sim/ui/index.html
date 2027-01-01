@@ -20,6 +20,7 @@
   }
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; background: var(--plane); color: var(--ink); font: 14px/1.5 "Noto Sans TC", "PingFang TC", "Microsoft JhengHei UI", "Microsoft JhengHei", system-ui, sans-serif; font-variant-numeric: tabular-nums; }
 button, input, select { font: inherit; color: inherit; }
 main { display: grid; grid-template-columns: minmax(0, 1fr) 348px; min-height: 100vh; }
@@ -213,7 +214,7 @@ input[type=number], select { width: 100%; padding: 5px 6px; border: 1px solid va
 'use strict';
 const $ = id => document.getElementById(id);
 const AX = [0, 1, 2];
-let geo = null, S = null, run = 0, samples = [], axisSel = '1', C = {};
+let geo = null, S = null, run = 0, samples = [], axisSel = '1', C = {}, closed = false;
 
 function readColors() {
   const s = getComputedStyle(document.documentElement);
@@ -310,31 +311,37 @@ const STATES = {
   DISABLING: ['關伺服中', '等煞車夾住'],
   FAULT: ['故障', '', 'reset'],
 };
+const CLOSED = ['連線中斷', '模擬器關掉了，重新執行後會自動接上'];
+// 控制程式在另一個行程，而且現在不在
+const OFFLINE = rt => rt ? ['控制程式沒有連線', '在另一個終端機執行 ./build/platform3_arm --sim config/platform.ini']
+                         : ['控制行程結束了', '按「重新開始」會再啟動一個'];
 const ALLOWED = { enable: ['DISABLED'], home: ['IDLE', 'READY'], stop: ['MOVING', 'HOMING'], disable: ['IDLE', 'READY'], reset: ['FAULT'] };
 
 function panel() {
   if (!S) return;
-  const [text, hint, next] = STATES[S.state], bad = S.fault !== 'NONE';
+  const off = closed || !S.link, bad = !off && S.fault !== 'NONE';
+  const [text, hint, next] = closed ? CLOSED : off ? OFFLINE(S.realtime) : STATES[S.state];
   $('status').classList.toggle('fault', bad);
   $('stateText').textContent = text;
-  $('stateCode').textContent = bad ? S.fault : S.state;
+  $('stateCode').textContent = off ? '' : bad ? S.fault : S.state;
   $('hint').textContent = bad ? (S.faultAxis ? `第 ${S.faultAxis} 軸：` : '') + S.faultText + (S.state === 'FAULT' ? '。排除原因後按「復歸」' : '') : hint;
   $('time').textContent = S.t.toFixed(3) + ' s';
   $('pause').textContent = S.paused ? '繼續' : '暫停';
+  $('pause').hidden = $('speeds').hidden = $('scenario').disabled = $('play').disabled = !!S.realtime;
   for (const b of $('speeds').children) b.setAttribute('aria-pressed', +b.dataset.v === S.speed);
   for (const b of $('axisSel').children) b.setAttribute('aria-pressed', b.dataset.a === axisSel);
   for (const b of $('verbs').children) {
-    b.disabled = !ALLOWED[b.dataset.do].includes(S.state);
+    b.disabled = off || !ALLOWED[b.dataset.do].includes(S.state);
     b.classList.toggle('next', next === b.dataset.do && !(next === 'reset' && S.inj.estop));
   }
-  $('move').disabled = $('wave').disabled = S.state !== 'READY';
-  $('move').classList.toggle('next', S.state === 'READY');
+  $('move').disabled = $('wave').disabled = off || S.state !== 'READY';
+  $('move').classList.toggle('next', !$('move').disabled);
   $('estop').setAttribute('aria-pressed', !!S.inj.estop);
   $('estop').textContent = S.inj.estop ? '急停壓著，按這裡放開' : '按下急停';
   for (const [b, active] of toggles) b.setAttribute('aria-pressed', active());
   const v = $('verdict');
   v.className = 'verdict ' + (S.play ? S.play.status : '');
-  v.textContent = !S.play ? '' : S.play.status === 'running' ? '執行中：' + S.play.title : S.play.status === 'passed' ? '通過：' + S.play.title : '失敗：' + S.play.why;
+  v.textContent = S.realtime ? '真實時間模式不能跑情境，改用 ui 模式。' : !S.play ? '' : S.play.status === 'running' ? '執行中：' + S.play.title : S.play.status === 'passed' ? '通過：' + S.play.title : '失敗：' + S.play.why;
 
   // 真實與認知的差距
   const g = $('gap');
@@ -607,7 +614,7 @@ function addLog(items) {
   for (const [t, text] of items) {
     const li = document.createElement('li'), time = document.createElement('time'), s = document.createElement('span');
     time.textContent = t.toFixed(3); s.textContent = text;
-    li.className = /^(故障|情境失敗)/.test(text) ? 'f' : /^警告/.test(text) ? 'w' : /^(命令：|注入|狀態|模擬|開始)/.test(text) ? 'u' : '';
+    li.className = /^(故障|情境失敗|控制行程意外結束)/.test(text) ? 'f' : /^警告/.test(text) ? 'w' : /^(命令：|注入|狀態|模擬|開始)/.test(text) ? 'u' : '';
     li.append(time, s); ul.prepend(li);
   }
   while (ul.children.length > 300) ul.lastChild.remove();
@@ -618,6 +625,7 @@ function onFrame(e) {
   const f = JSON.parse(e.data);
   if (f.run !== run) { run = f.run; samples = []; $('log').replaceChildren(); }
   S = f;
+  closed = false;
   if (f.s.length) { samples.push(...f.s); if (samples.length > 3500) samples.splice(0, samples.length - 3500); }
   if (f.log.length) addLog(f.log);
   if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; draw(); }); }
@@ -631,7 +639,7 @@ function onFrame(e) {
   }
   const es = new EventSource('/events');
   es.onmessage = onFrame;
-  es.onerror = () => { $('stateText').textContent = '連線中斷'; $('stateCode').textContent = ''; $('hint').textContent = '模擬器關掉了，重新執行後會自動接上'; };
+  es.onerror = () => { closed = true; panel(); };
   addEventListener('resize', draw);
 })();
 </script>

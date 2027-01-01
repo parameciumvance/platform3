@@ -66,7 +66,7 @@ ScenarioPlayer::Status ScenarioPlayer::poll() {
     if (entered_ < 0) entered_ = now;
     if (st.verb == "do") {
       s_.note("命令：" + st.arg);
-      if (!s_.ctl.post(st.arg.c_str())) return fail(st, "命令佇列滿了");
+      if (!s_.ctl.post(st.arg.c_str())) return fail(st, s_.ctl.connected() ? "命令佇列滿了" : "控制行程已經結束");
     } else if (st.verb == "inject") {
       s_.note("注入：" + st.arg);
       if (!s_.world.inject(st.arg, err)) return fail(st, err);

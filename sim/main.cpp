@@ -2,7 +2,12 @@
 //   platform3_sim test [情境目錄]              跑完所有情境，列出通過與失敗
 //   platform3_sim run <情境.scn> [--csv 檔]    跑一個情境，印出事件
 //   platform3_sim ui [--port 8080]            開本機網頁，即時操作與注入故障
-// 共用選項：--config <platform.ini>
+//   platform3_sim serve [--port 8080]         同上，但控制程式在另一個行程，照真實時間跑：
+//                                             另外執行 platform3_arm --sim <platform.ini>
+// 共用選項：
+//   --config <platform.ini>
+//   --split            控制程式放到另一個行程，和模擬時間鎖步，結果和同一個行程相同（test、run、ui）
+//   --ctl <執行檔>      --split 要啟動的控制行程，預設是同目錄的 platform3_ctl
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -11,6 +16,7 @@
 #include <vector>
 
 #include "scenario.h"
+#include "split_control.h"
 #include "web_ui.h"
 
 #ifndef PROJECT_DIR
@@ -46,13 +52,16 @@ int main(int argc, char** argv) {
   std::system("chcp 65001 > nul");
 #endif
   std::vector<std::string> args;
-  std::string config = PROJECT_DIR "/config/platform.ini", csv;
+  std::string config = PROJECT_DIR "/config/platform.ini", csv, ctl_exe;
   int port = 8080;
+  bool split = false;
   for (int i = 1; i < argc; ++i) {
     auto next = [&] { return i + 1 < argc ? argv[++i] : ""; };
     if (!std::strcmp(argv[i], "--config")) config = next();
     else if (!std::strcmp(argv[i], "--csv")) csv = next();
     else if (!std::strcmp(argv[i], "--port")) port = std::atoi(next());
+    else if (!std::strcmp(argv[i], "--split")) split = true;
+    else if (!std::strcmp(argv[i], "--ctl")) { ctl_exe = next(); split = true; }
     else args.emplace_back(argv[i]);
   }
   const std::string mode = args.empty() ? "" : args[0];
@@ -61,6 +70,11 @@ int main(int argc, char** argv) {
   if (!cfg.load(config, err) || !(err = checkParams(cfg.control)).empty()) {
     std::fprintf(stderr, "%s\n", err.c_str());
     return 2;
+  }
+  if (split) {
+    if (mode == "serve") { std::fprintf(stderr, "serve 的控制程式要自己啟動，不能和 --split 一起用\n"); return 2; }
+    if (!findControlExe(ctl_exe, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 2; }
+    cfg.ctl_exe = ctl_exe;
   }
 
   if (mode == "run" && args.size() == 2) {
@@ -88,13 +102,18 @@ int main(int argc, char** argv) {
     std::printf("\n%zu 個情境，%d 個失敗\n", files.size(), bad);
     return bad ? 1 : 0;
   }
-  if (mode == "ui") return runWebUi(cfg, port, PROJECT_DIR);
+  if (mode == "ui" || mode == "serve") return runWebUi(cfg, port, PROJECT_DIR, mode == "serve");
 
   std::printf("用法：\n"
               "  platform3_sim test [情境目錄]\n"
               "  platform3_sim run <情境.scn> [--csv 檔]\n"
               "  platform3_sim ui [--port 8080]\n"
-              "選項：--config <platform.ini>\n\n控制命令：\n  %s\n\n故障注入：\n%s\n",
+              "  platform3_sim serve [--port 8080]   控制程式另外啟動：platform3_arm --sim <platform.ini>\n"
+              "選項：\n"
+              "  --config <platform.ini>\n"
+              "  --split                             test、run、ui 的控制程式放到另一個行程，結果不變\n"
+              "  --ctl <執行檔>                       指定那個行程的執行檔，預設是同目錄的 platform3_ctl\n"
+              "\n控制命令：\n  %s\n\n故障注入：\n%s\n",
               Controller::help(), World::help());
   return mode.empty() ? 0 : 2;
 }

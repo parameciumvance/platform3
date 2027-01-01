@@ -5,6 +5,8 @@
 #include <cstdlib>
 #include <sstream>
 
+#include "split_control.h"
+
 namespace { constexpr double kDeg = 3.14159265358979323846 / 180; }
 
 bool Config::load(const std::string& ini, std::string& err) {
@@ -27,14 +29,23 @@ bool Config::set(const std::string& key, const std::string& value, std::string& 
   return ok;
 }
 
-Session::Session(const Config& c) : world(c.sim), ctl(world.fpga(), c.control) {
-  world.setArm([this] {
-    for (int i = 0; i < 3; ++i) at_tick_[i] = world.positionMm(i);
-    ctl.tick();
-  });
+static std::unique_ptr<ControlLink> makeControl(FpgaBus& bus, const Config& c) {
+  if (c.ctl_exe.empty()) return std::make_unique<LocalControl>(bus, c.control);
+  return startLockstep(bus, c.control, c.ctl_exe);
+}
+
+Session::Session(const Config& c, ControlLink* external)
+    : world(c.sim), tap_(world), own_(external ? nullptr : makeControl(tap_, c)), ctl(external ? *external : *own_),
+      stale_(external ? 50e-3 : 2.5e-3) {
+  if (!external) world.setArm([this] { ctl.tick(); tickDone(); });
   mark();
 }
 Session::~Session() { if (csv_) std::fclose(csv_); }
+
+void Session::tickDone() {
+  std::copy(tap_.mm, tap_.mm + 3, at_tick_);
+  at_tick_t_ = tap_.t;
+}
 
 void Session::note(const std::string& s) { log_.push_back({world.time(), s}); }
 
@@ -58,6 +69,7 @@ void Session::stepMs() {
     for (int i = 0; i < 3; ++i) peak_err_[i] = std::max(peak_err_[i], std::fabs(at_tick_[i] - t.enc_mm[i]));
   Event e;
   char buf[200];
+  for (std::string s; ctl.notice(s);) note(s);
   while (ctl.poll(e)) { describe(e, buf, sizeof buf); note(buf); }
   if (csv_) writeCsv();
 }
@@ -78,7 +90,7 @@ void Session::writeCsv() {
   std::fprintf(csv_, "%.3f,%s,%s,%.4f,%.5f,%.5f,%.5f", world.time(), name(t.state), name(t.fault), p.z,
                p.roll / kDeg, p.pitch / kDeg, Kinematics::tilt(p) / kDeg);
   for (int i = 0; i < 3; ++i)
-    std::fprintf(csv_, ",%.4f,%.4f,%.4f,%.1f,%.0f,%d,%u,%u,%u", t.cmd_mm[i], t.enc_mm[i], at_tick_[i],
+    std::fprintf(csv_, ",%.4f,%.4f,%.4f,%.1f,%.0f,%d,%u,%u,%u", t.cmd_mm[i], t.enc_mm[i], truePos(i),
                  world.torquePercent(i), world.contactN(i), world.brakeClosed(i) ? 1 : 0, t.enc_err[i], t.enc_rej[i], t.enc_rev[i]);
   std::fprintf(csv_, "\n");
 }

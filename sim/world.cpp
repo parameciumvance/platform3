@@ -37,7 +37,7 @@ void World::step() {
 
   if (!fpga_.configured() && !f_.fpga_off && t >= boot_at_) fpga_.setConfigured(true);
   if (t >= next_arm_) {
-    if (arm_tick_ && !f_.arm_dead && t >= arm_stall_until_) arm_tick_();
+    if (arm_tick_ && armRunning()) arm_tick_();
     next_arm_ += 1e-3 * (1 + p_.arm_ppm * 1e-6);
   }
 

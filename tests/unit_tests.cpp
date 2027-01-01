@@ -6,7 +6,21 @@
 #include <new>
 
 #include "../control/controller.h"
-#include "../sim/session.h"
+#include "../sim/scenario.h"
+#include "../sim/split_control.h"
+#ifdef __linux__
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <csignal>
+#include <fstream>
+#include <mutex>
+#include <thread>
+
+#include "../link/sim_link.h"
+#endif
 
 static int g_checks = 0, g_failed = 0;
 #define CHECK(cond) do { ++g_checks; if (!(cond)) { ++g_failed; std::printf("  失敗 %s:%d  %s\n", __FILE__, __LINE__, #cond); } } while (0)
@@ -344,6 +358,129 @@ static void badInputsAreReported() {
   CHECK(w.inject("jam axis=2 n=500", err));
 }
 
+#ifdef __linux__
+// 控制程式在同一個行程，或在另一個行程鎖步執行，事件記錄和最後的位置要完全相同
+static void splitGivesSameResult() {
+  Config one, two;
+  std::string err;
+  CHECK(one.load(PROJECT_DIR "/config/platform.ini", err));
+  two = one;
+  CHECK(findControlExe(two.ctl_exe, err));
+  auto play = [&](Config c, const char* file) {
+    Scenario sc;
+    CHECK(sc.load(std::string(PROJECT_DIR "/scenarios/") + file, err));
+    for (const auto& [k, v] : sc.sets) CHECK(c.set(k, v, err));
+    Session s(c);
+    ScenarioPlayer p(sc, s);
+    while (p.poll() == ScenarioPlayer::Running) s.stepMs();
+    std::string out;
+    char buf[64];
+    for (const auto& l : s.log()) { std::snprintf(buf, sizeof buf, "%.6f ", l.t); out += buf + l.text + "\n"; }
+    for (int i = 0; i < 3; ++i) { std::snprintf(buf, sizeof buf, "%.17g\n", s.world.positionMm(i)); out += buf; }
+    return out;
+  };
+  // 包含改參數、干擾、控制程式卡住、FPGA 掉設定
+  for (const char* f : {"01_normal.scn", "06_encoder_noise_wide.scn", "13_arm_stall_long.scn", "17_fpga_lost.scn"}) {
+    const std::string a = play(one, f);
+    CHECK(a.size() > 200 && a == play(two, f));
+  }
+}
+
+// 鎖步時控制行程中途死掉：模擬不能跟著卡住，FPGA 要自己停住三軸、夾住煞車
+static void controlProcessDies() {
+  Config c;
+  std::string exe, err;
+  CHECK(findControlExe(exe, err));
+  const std::string script = "/tmp/platform3-test-" + std::to_string(::getpid()) + ".sh";
+  std::ofstream(script) << "#!/bin/sh\nexec timeout -s KILL 0.05 " << exe << " \"$1\"\n";
+  ::chmod(script.c_str(), 0700);
+  c.ctl_exe = script;
+  Session s(c);
+  for (int ms = 0; ms < 400; ++ms) s.stepMs();
+  s.ctl.post("enable");
+  for (int ms = 0; ms < 300; ++ms) s.stepMs();
+  s.ctl.post("home");
+  for (int ms = 0; ms < 600000 && s.ctl.connected(); ++ms) s.stepMs();
+  for (int ms = 0; ms < 1000; ++ms) s.stepMs();
+  CHECK(!s.ctl.connected());
+  CHECK(!s.ctl.post("stop"));
+  for (int i = 0; i < 3; ++i) CHECK(s.world.brakeClosed(i) && std::fabs(s.world.velocity(i)) < 1e-3);
+  bool noted = false;
+  for (const auto& l : s.log()) noted = noted || l.text.find("控制行程意外結束") == 0;
+  CHECK(noted);
+  ::unlink(script.c_str());
+
+  c.ctl_exe = "/no/such/file";
+  Session none(c);
+  for (int ms = 0; ms < 10; ++ms) none.stepMs();
+  CHECK(!none.ctl.connected());
+}
+
+// 真實時間模式：控制程式在任意時刻被強制結束，下一個都要能接上，而且讀到的值不能錯位
+static void realtimeReconnects() {
+  const std::string path = "/dev/shm/platform3-test-" + std::to_string(::getpid());
+  std::string err;
+  auto rt = openRealtime(err, path.c_str());
+  CHECK(rt != nullptr);
+  if (!rt) { std::printf("  %s\n", err.c_str()); return; }
+  CHECK(openRealtime(err, path.c_str()) == nullptr);  // 同一個位置不能開兩個
+
+  FpgaModel fpga;
+  fpga.setConfigured(true);
+  std::mutex m;
+  std::atomic<bool> quit{false};
+  std::atomic<int>  connected{0}, ticks{0};
+  std::thread server([&] {
+    while (!quit) {
+      const bool asked = rt->wait(2);
+      std::lock_guard<std::mutex> lk(m);
+      if (!asked) { rt->checkPeer(); continue; }
+      const auto got = rt->answer(fpga);
+      connected += got == RealtimeLink::Got::Connected;
+      ticks += got == RealtimeLink::Got::TickDone;
+    }
+  });
+  const int kKills = 40;
+  for (int k = 0; k < kKills; ++k) {
+    const pid_t pid = ::fork();
+    if (pid == 0) {
+      SimLink sim;
+      std::string e;
+      if (!sim.open(path.c_str(), e)) ::_exit(3);
+      static Controller ctl(sim, ControlParams{});
+      for (uint32_t n = 1;; ++n) {  // 寫進去再讀回來，錯位一次就會對不上
+        sim.wr(regs::DI_FILT_US, n);
+        if (sim.rd(regs::ID) != regs::kId || sim.rd(regs::DI_FILT_US) != n) ::_exit(4);
+        sim.beginTick(ctl);
+        ctl.tick();
+        sim.endTick(ctl);
+      }
+    }
+    for (int i = 0; i < 5000 && connected <= k; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    std::this_thread::sleep_for(std::chrono::microseconds(137 * k));
+    if (k == 0) {  // 已經有一個連著，第二個要被拒絕
+      SimLink second;
+      CHECK(!second.open(path.c_str(), err));
+    }
+    ::kill(pid, SIGKILL);
+    int st = 0;
+    ::waitpid(pid, &st, 0);
+    CHECK(WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL);  // 不是自己發現錯誤而結束的
+  }
+  for (int i = 0; i < 200; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    std::lock_guard<std::mutex> lk(m);
+    if (!rt->connected()) break;
+  }
+  quit = true;
+  server.join();
+  CHECK(connected == kKills);
+  CHECK(ticks > kKills);
+  CHECK(!rt->connected());
+  CHECK(!rt->post("enable"));
+}
+#endif
+
 int main() {
   struct { const char* name; void (*fn)(); } tests[] = {
       {"S 曲線不超過速度、加速度、加加速度上限", scurveLimits},
@@ -355,7 +492,13 @@ int main() {
       {"tick() 做到一半被耽擱，換控制程式接手後不會跳", delayedInsideTick},
       {"控制程式的 tick() 不配置記憶體", tickNeverAllocates},
       {"同一個亂數種子結果完全相同", sameSeedSameResult},
-      {"打錯名稱會回報，不會默默忽略", badInputsAreReported}};
+      {"打錯名稱會回報，不會默默忽略", badInputsAreReported},
+#ifdef __linux__
+      {"控制程式放到另一個行程，結果完全相同", splitGivesSameResult},
+      {"控制行程死掉，模擬繼續走、三軸停住", controlProcessDies},
+      {"控制程式隨時被強制結束，下一個都接得上", realtimeReconnects},
+#endif
+  };
   for (const auto& t : tests) {
     const int before = g_failed;
     t.fn();
