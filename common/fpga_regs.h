@@ -26,7 +26,7 @@ enum Global : uint32_t {
   WDT_MS       = 0x01C,  // RW  看門狗時間
   TICK         = 0x020,  // RO  1 kHz 時基計數
   FIFO_LEVEL   = 0x024,  // RO  還沒執行的目標筆數
-  FIFO_PUSH    = 0x028,  // WO  把三軸暫存的目標當成同一筆推進 FIFO
+  FIFO_PUSH    = 0x028,  // WO  把三軸暫存的目標當成同一筆推進 FIFO。STOPPING、HALTED 時不收
   STOP_MS      = 0x02C,  // RW  故障時協調減速的時間（所有軸同時停）
   SNAP         = 0x030,  // WO  同一瞬間鎖存所有軸的計數，之後讀到的就是同一時刻的值
   DI           = 0x034,  // RO  濾波後的數位輸入，見 DiBit
@@ -55,7 +55,7 @@ enum Axis : uint32_t {
   ENC_ERR    = 0x20,  // RO  A、B 同時變化的次數（不合法的跳變）
   ENC_REJ    = 0x24,  // RO  被編碼器濾波擋掉的毛刺數
   FE_LIMIT   = 0x28,  // RW  跟隨誤差上限（脈波）
-  PRELOAD    = 0x2C,  // WO  停止時把脈波計數設成指定值
+  PRELOAD    = 0x2C,  // WO  IDLE 時把脈波計數設成指定值，同時清空 FIFO
   ENC_REV    = 0x30,  // RO  計數方向反轉的次數。等速移動時不該反轉，會反轉就是毛刺穿過濾波了。
                       //     毛刺跨過另一相的邊緣時會無聲地差 4 格，ENC_ERR 看不出來，要靠這個
 };
@@ -69,6 +69,8 @@ enum Ctrl : uint32_t {
   kCtrlStop  = 1u << 2,  // 寫 1：立刻協調減速（ARM 自己判斷出故障時用）
 };
 
+// FIFO 進入 STOPPING 時清空，到回到 IDLE 之前都不收資料。ARM 的一個週期不是一瞬間做完的，
+// 可能 FPGA 已經停機，它還在推這個週期剩下的目標；留著的話，下次啟動第一件事就是跳回舊位置。
 enum MotionState : uint32_t {
   kIdle     = 0,
   kRun      = 1,

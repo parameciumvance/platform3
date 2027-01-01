@@ -198,9 +198,13 @@ static void fpgaStopsTogether() {
   ms(5);
   const int v[3] = {200, -100, 50};  // 每 ms 幾個脈波
   int pos[3] = {0, 0, 0};
-  for (int k = 0; k < 14; ++k) {
-    for (int i = 0; i < 3; ++i) { pos[i] += v[i]; f.wr(regs::axis(i, regs::TGT_INT), static_cast<uint32_t>(pos[i])); f.wr(regs::axis(i, regs::TGT_FRAC), 0); }
+  auto push = [&](const int (&p)[3]) {
+    for (int i = 0; i < 3; ++i) { f.wr(regs::axis(i, regs::TGT_INT), static_cast<uint32_t>(p[i])); f.wr(regs::axis(i, regs::TGT_FRAC), 0); }
     f.wr(regs::FIFO_PUSH, 1);
+  };
+  for (int k = 0; k < 14; ++k) {
+    for (int i = 0; i < 3; ++i) pos[i] += v[i];
+    push(pos);
   }
   f.wr(regs::CTRL, regs::kCtrlOutEn | regs::kCtrlRun);
   ms(14);
@@ -208,9 +212,65 @@ static void fpgaStopsTogether() {
   ms(30);  // FIFO 空了，減速到一半
   CHECK((f.rd(regs::STATUS) & 7) == regs::kStopping);
   CHECK(f.rd(regs::FAULT_FIRST) == regs::kFaultUnderrun);
+  push(pos);  // ARM 這時才推完上個週期剩下的目標
   ms(35);
   CHECK((f.rd(regs::STATUS) & 7) == regs::kHalted);
   for (int i = 0; i < 3; ++i) NEAR(cmd(i) - pos[i], v[i] * 60 / 2.0, 1);  // 每軸剛好走 v*T/2
+
+  // 晚到的目標不能留著，否則下次啟動第一件事就是跳回舊位置
+  CHECK(f.rd(regs::FIFO_LEVEL) == 0);
+  f.wr(regs::CTRL, regs::kCtrlOutEn);
+  f.wr(regs::FAULT, 0xFFFFFFFF);
+  ms(2);
+  push(pos);  // 上一個控制程式在 IDLE 時留下的
+  const int here[3] = {5000, 6000, 7000};
+  for (int i = 0; i < 3; ++i) f.wr(regs::axis(i, regs::PRELOAD), static_cast<uint32_t>(here[i]));
+  push(here);
+  f.wr(regs::CTRL, regs::kCtrlOutEn | regs::kCtrlRun);
+  ms(1);
+  CHECK((f.rd(regs::STATUS) & 7) == regs::kRun);
+  for (int i = 0; i < 3; ++i) CHECK(cmd(i) == here[i]);
+}
+
+// 板子上的 tick() 不是一瞬間做完的，中途 FPGA 照樣往前走。這裡讓它在第 k 次讀寫暫存器時
+// 被耽擱 12 ms，FIFO 因此空掉、FPGA 停機，再換一個控制程式接手，看第一步會不會跳。
+// k 從頭掃到尾，每個時間點都試過
+static void delayedInsideTick() {
+  struct SlowBus : FpgaBus {
+    explicit SlowBus(World& world) : w(world) {}
+    uint32_t rd(uint32_t off) override { pause(); return w.fpga().rd(off); }
+    void     wr(uint32_t off, uint32_t v) override { pause(); w.fpga().wr(off, v); }
+    void     pause() { if (left > 0 && --left == 0) for (int i = 0; i < 12 * FpgaModel::kStepsPerMs; ++i) w.step(); }
+    World& w;
+    int left = 0;
+  };
+  for (int k = 1; k <= 50; ++k) {
+    const Config c;
+    World w(c.sim);
+    SlowBus bus(w);
+    auto run = [&](Controller& ctl, int ms) {
+      for (; ms > 0; --ms) {
+        for (int i = 0; i < FpgaModel::kStepsPerMs; ++i) w.step();
+        ctl.tick();
+      }
+    };
+    Controller first(bus, c.control);
+    run(first, 400); first.post("enable");
+    run(first, 300); first.post("home");
+    run(first, 300);
+    CHECK(first.telemetry().state == State::Homing);
+    bus.left = k;
+    run(first, 200);
+    CHECK(first.telemetry().fault == Fault::Underrun);
+
+    Controller second(bus, c.control);
+    run(second, 50); second.post("enable");
+    const double was = w.positionMm(0);
+    double worst = 0;
+    for (int ms = 0; ms < 400; ++ms) { run(second, 1); worst = std::max(worst, std::fabs(w.positionMm(0) - was)); }
+    CHECK(second.telemetry().state == State::Idle);
+    CHECK(worst < 0.2);  // 煞車放開、伺服接手時本來就會沉一點
+  }
 }
 
 static void tickNeverAllocates() {
@@ -291,7 +351,8 @@ int main() {
       {"沒有雜訊時，逐時脈模擬等於直接計算", decoderFastSlowAgree},
       {"單一毛刺造成的計數錯誤符合推導", glitchEffects},
       {"下墜、偏心負載、煞車與擋塊符合解析解", plantAgainstAnalytic},
-      {"FPGA 故障減速：三軸同時停，距離是 v*T/2", fpgaStopsTogether},
+      {"FPGA 故障減速：三軸同時停，距離是 v*T/2，舊目標不會留到下次", fpgaStopsTogether},
+      {"tick() 做到一半被耽擱，換控制程式接手後不會跳", delayedInsideTick},
       {"控制程式的 tick() 不配置記憶體", tickNeverAllocates},
       {"同一個亂數種子結果完全相同", sameSeedSameResult},
       {"打錯名稱會回報，不會默默忽略", badInputsAreReported}};

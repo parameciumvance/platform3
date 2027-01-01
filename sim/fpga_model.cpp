@@ -65,7 +65,9 @@ void FpgaModel::wr(uint32_t off, uint32_t v) {
       heartbeat_ = v;
       return;
     case WDT_MS:       wdt_ms_ = wdt_left_ = static_cast<int>(v); return;
-    case FIFO_PUSH:    if (fifo_n_ < kFifoDepth) fifo_[(fifo_rd_ + fifo_n_++) % kFifoDepth] = staged_; return;
+    case FIFO_PUSH:
+      if ((state_ == kIdle || state_ == kRun) && fifo_n_ < kFifoDepth) fifo_[(fifo_rd_ + fifo_n_++) % kFifoDepth] = staged_;
+      return;
     case STOP_MS:      stop_ms_ = std::max(1, static_cast<int>(v)); return;
     case DO:           do_ = v; return;
     case DI_FILT_US:   di_filt_us_ = static_cast<int>(v); return;
@@ -92,7 +94,9 @@ void FpgaModel::wr(uint32_t off, uint32_t v) {
         return;
       case FE_LIMIT: fe_limit_[n] = static_cast<int32_t>(v); return;
       case PRELOAD:
-        if (state_ == kIdle) pos_[n] = static_cast<int64_t>(static_cast<uint64_t>(v) << 32);
+        if (state_ != kIdle) return;
+        pos_[n] = static_cast<int64_t>(static_cast<uint64_t>(v) << 32);
+        fifo_n_ = 0;
         return;
       default: break;
     }
